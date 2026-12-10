@@ -2,34 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LondonCanvas } from "@/components/weather/london-canvas";
-import {
-  formatGmtClock,
-  getWeatherCopy,
-  normalizeShares,
-  resolveDominantWeather,
-} from "@/lib/weather/copy";
+import { formatGmtClock, getWeatherCopy } from "@/lib/weather/copy";
 import { DEFAULT_TUNING } from "@/lib/weather/tuning";
-import type { CastBurst, Faction, WeatherShares } from "@/lib/weather/types";
+import { useWeatherRoom } from "@/lib/weather/use-weather-room";
+import type { CastBurst, Faction } from "@/lib/weather/types";
 
-const PREVIEW_PRESETS: Record<Faction, WeatherShares> = {
-  rain: { rain: 0.72, fog: 0.16, sun: 0.12 },
-  fog: { rain: 0.12, fog: 0.76, sun: 0.12 },
-  sun: { rain: 0.1, fog: 0.14, sun: 0.76 },
-};
-
-const FACTION_LABELS: Record<Faction, { label: string; hint: string }> = {
-  rain: { label: "Rain", hint: "Tap to pour" },
-  fog: { label: "Fog", hint: "Hold to mist" },
-  sun: { label: "Sun", hint: "Rub to blaze" },
+const FACTION_META: Record<Faction, { label: string; gesture: string }> = {
+  rain: { label: "Rain", gesture: "Tap to pour" },
+  fog: { label: "Fog", gesture: "Hold to mist" },
+  sun: { label: "Sun", gesture: "Rub to blaze" },
 };
 
 export function WeatherStage() {
   const [selectedFaction, setSelectedFaction] = useState<Faction>("rain");
-  const [counts, setCounts] = useState<Record<Faction, number>>({
-    rain: 9,
-    fog: 4,
-    sun: 4,
-  });
   const [gmtClock, setGmtClock] = useState<string>("--:-- GMT");
 
   const burstsRef = useRef<CastBurst[]>([]);
@@ -38,6 +23,13 @@ export function WeatherStage() {
   const bigBenFlashRef = useRef<number>(0);
   const foghornPulseRef = useRef<number>(0);
 
+  // Pointer gesture state (fog hold timer & sun rub accumulator)
+  const pointerDownRef = useRef(false);
+  const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
+  const lastRubClientRef = useRef<{ x: number; y: number } | null>(null);
+  const rubDistRef = useRef(0);
+  const fogHoldIntervalRef = useRef<number | null>(null);
+
   useEffect(() => {
     const updateClock = () => setGmtClock(formatGmtClock(new Date()));
     updateClock();
@@ -45,72 +37,162 @@ export function WeatherStage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const totalCasts = counts.rain + counts.fog + counts.sun;
-  const targetShares = useMemo(
-    () => normalizeShares(counts),
-    [counts],
-  );
-  const dominant = useMemo(
-    () => resolveDominantWeather(targetShares, totalCasts),
-    [targetShares, totalCasts],
-  );
-  const copy = useMemo(() => getWeatherCopy(dominant, "rain"), [dominant]);
+  const handleRemoteCast = useCallback(
+    ({ faction, intensity }: { faction: Faction; intensity: number }) => {
+      const rx = 0.14 + Math.random() * 0.72;
+      const ry =
+        faction === "rain"
+          ? 0.22 + Math.random() * 0.28
+          : faction === "fog"
+            ? 0.62 + Math.random() * 0.24
+            : 0.24 + Math.random() * 0.3;
 
-  const handlePreviewCast = useCallback(
-    (faction: Faction, normX: number, normY: number) => {
       burstsRef.current.push({
-        id: `${Date.now()}-${Math.random()}`,
+        id: `remote-${Date.now()}-${Math.random()}`,
         faction,
-        x: normX,
-        y: normY,
-        intensity: 2,
+        x: rx,
+        y: ry,
+        intensity,
         createdAt: performance.now(),
+        isRemote: true,
       });
-      edgePulseRef.current = 0.85;
-      setCounts((prev) => ({
-        ...prev,
-        [faction]: prev[faction] + 3,
-      }));
     },
     [],
   );
 
-  const handleStagePointerDown = useCallback(
+  const room = useWeatherRoom({
+    onRemoteCast: handleRemoteCast,
+  });
+
+  const copy = useMemo(
+    () => getWeatherCopy(room.dominant, "rain"),
+    [room.dominant],
+  );
+
+  const triggerLocalCast = useCallback(
+    (faction: Faction, normX: number, normY: number, intensity = 1, tilt?: number) => {
+      burstsRef.current.push({
+        id: `local-${Date.now()}-${Math.random()}`,
+        faction,
+        x: normX,
+        y: normY,
+        intensity,
+        createdAt: performance.now(),
+        tilt,
+      });
+
+      if (faction === "rain") {
+        edgePulseRef.current = Math.min(1, edgePulseRef.current + 0.75);
+      } else if (faction === "fog") {
+        edgePulseRef.current = Math.min(1, edgePulseRef.current + 0.35);
+      } else {
+        edgePulseRef.current = Math.min(1, edgePulseRef.current + 0.5);
+      }
+
+      room.enqueueCast(faction, intensity);
+    },
+    [room],
+  );
+
+  const clearFogHold = useCallback(() => {
+    if (fogHoldIntervalRef.current !== null) {
+      window.clearInterval(fogHoldIntervalRef.current);
+      fogHoldIntervalRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearFogHold();
+  }, [clearFogHold]);
+
+  const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement;
-      if (target.closest("button")) return;
+      if (target.closest("button") || target.closest("input")) return;
+
       const rect = e.currentTarget.getBoundingClientRect();
       const normX = (e.clientX - rect.left) / Math.max(1, rect.width);
       const normY = (e.clientY - rect.top) / Math.max(1, rect.height);
-      handlePreviewCast(selectedFaction, normX, normY);
+
+      pointerDownRef.current = true;
+      pointerPosRef.current = { x: normX, y: normY };
+      lastRubClientRef.current = { x: e.clientX, y: e.clientY };
+      rubDistRef.current = 0;
+
+      if (selectedFaction === "rain") {
+        // Quick directional gust bias based on horizontal touch side
+        const subtleTilt = (normX - 0.5) * 0.45;
+        rainTiltRef.current = subtleTilt;
+        triggerLocalCast("rain", normX, normY, 1, subtleTilt);
+      } else if (selectedFaction === "fog") {
+        // Immediate opening gust + mist plume, then continuous rising plumes while held
+        rainTiltRef.current = (Math.random() - 0.5) * 0.5;
+        triggerLocalCast("fog", normX, Math.max(normY, 0.58), 1);
+        clearFogHold();
+        fogHoldIntervalRef.current = window.setInterval(() => {
+          if (!pointerDownRef.current) return;
+          const pos = pointerPosRef.current;
+          const jitterX = Math.max(0.06, Math.min(0.94, pos.x + (Math.random() - 0.5) * 0.1));
+          const baseY = Math.max(pos.y, 0.65);
+          triggerLocalCast("fog", jitterX, baseY, 1);
+        }, 320);
+      } else {
+        // Sun: initial warm spark on touch, then continuous flares while rubbing
+        triggerLocalCast("sun", normX, normY, 1);
+      }
     },
-    [handlePreviewCast, selectedFaction],
+    [selectedFaction, triggerLocalCast, clearFogHold],
   );
 
-  const selectFactionPreset = useCallback((faction: Faction) => {
-    setSelectedFaction(faction);
-    const preset = PREVIEW_PRESETS[faction];
-    setCounts({
-      rain: Math.round(preset.rain * 24),
-      fog: Math.round(preset.fog * 24),
-      sun: Math.round(preset.sun * 24),
-    });
-    edgePulseRef.current = 0.65;
-  }, []);
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!pointerDownRef.current) return;
+
+      const rect = e.currentTarget.getBoundingClientRect();
+      const normX = (e.clientX - rect.left) / Math.max(1, rect.width);
+      const normY = (e.clientY - rect.top) / Math.max(1, rect.height);
+      pointerPosRef.current = { x: normX, y: normY };
+
+      if (selectedFaction === "sun" && lastRubClientRef.current) {
+        const dx = e.clientX - lastRubClientRef.current.x;
+        const dy = e.clientY - lastRubClientRef.current.y;
+        const dist = Math.hypot(dx, dy);
+        lastRubClientRef.current = { x: e.clientX, y: e.clientY };
+        rubDistRef.current += dist;
+
+        if (rubDistRef.current >= 68) {
+          rubDistRef.current = 0;
+          triggerLocalCast("sun", normX, normY, 1);
+        }
+      }
+    },
+    [selectedFaction, triggerLocalCast],
+  );
+
+  const handlePointerEnd = useCallback(() => {
+    pointerDownRef.current = false;
+    lastRubClientRef.current = null;
+    rubDistRef.current = 0;
+    clearFogHold();
+  }, [clearFogHold]);
 
   const pct = {
-    rain: Math.round(targetShares.rain * 100),
-    fog: Math.round(targetShares.fog * 100),
-    sun: Math.round(targetShares.sun * 100),
+    rain: Math.round(room.shares.rain * 100),
+    fog: Math.round(room.shares.fog * 100),
+    sun: Math.round(room.shares.sun * 100),
   };
 
   return (
     <main
-      onPointerDown={handleStagePointerDown}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      onPointerLeave={handlePointerEnd}
       className="relative h-[100dvh] w-screen overflow-hidden bg-[#070503] text-[#ffcf70] weather-stage-lock"
     >
       <LondonCanvas
-        targetShares={targetShares}
+        targetShares={room.shares}
         tuning={DEFAULT_TUNING}
         burstsRef={burstsRef}
         rainTiltRef={rainTiltRef}
@@ -146,22 +228,25 @@ export function WeatherStage() {
               <button
                 key={faction}
                 type="button"
-                onClick={() => selectFactionPreset(faction)}
+                onClick={() => {
+                  clearFogHold();
+                  setSelectedFaction(faction);
+                }}
                 className={`group flex items-baseline gap-2 border px-3.5 py-1.5 font-mono-label text-[11px] uppercase tracking-[0.16em] transition-all duration-200 ${
                   active
                     ? "border-[#ffd27a] bg-[#ffb845]/20 text-[#ffe6ad] shadow-[0_0_18px_rgba(255,180,55,0.28)]"
                     : "border-[#ffbe4f]/30 bg-black/35 text-[#ffcf70]/75 hover:border-[#ffbe4f]/65 hover:text-[#ffe19c]"
                 }`}
               >
-                <span>{FACTION_LABELS[faction].label}</span>
+                <span>{FACTION_META[faction].label}</span>
                 <span className="text-[10px] text-[#ffb845]/85 tabular-nums">
                   {pct[faction]}%
                 </span>
               </button>
             );
           })}
-          <span className="pointer-events-none hidden font-mono-label text-[10px] uppercase tracking-[0.14em] text-[#ffcf70]/55 sm:inline ml-1">
-            · {FACTION_LABELS[selectedFaction].hint} anywhere
+          <span className="pointer-events-none font-mono-label text-[10px] uppercase tracking-[0.14em] text-[#ffcf70]/60 ml-1">
+            · {FACTION_META[selectedFaction].gesture}
           </span>
         </div>
 
@@ -176,9 +261,16 @@ export function WeatherStage() {
           </p>
 
           <p className="flex items-center gap-2 font-mono-label text-[10px] tracking-[0.08em] text-[#ffcf70]/75 sm:text-[11px]">
-            <span className="amber-breath inline-block h-2 w-2 rounded-full bg-[#ffb845]" />
+            <span
+              className={`inline-block h-2 w-2 rounded-full bg-[#ffb845] ${
+                room.realtimeConnected ? "amber-breath" : "opacity-40"
+              }`}
+            />
             <span>
-              Live via Supabase Realtime · {totalCasts} casts in the last minute
+              Live via Supabase Realtime · {room.totalCasts}{" "}
+              {room.totalCasts === 1 ? "cast" : "casts"} in the last minute
+              {room.activeCasters > 1 ? ` · ${room.activeCasters} online` : ""}
+              {room.authStatus === "disabled" ? " (enable anon auth)" : ""}
             </span>
           </p>
         </div>
