@@ -5,6 +5,7 @@ import { LondonCanvas } from "@/components/weather/london-canvas";
 import { WeatherAudioEngine } from "@/lib/weather/audio-engine";
 import { formatGmtClock, getWeatherCopy } from "@/lib/weather/copy";
 import { DEFAULT_TUNING } from "@/lib/weather/tuning";
+import { useRealLondonWeather } from "@/lib/weather/use-real-london-weather";
 import { useWeatherRoom } from "@/lib/weather/use-weather-room";
 import type { CastBurst, Faction, WeatherShares } from "@/lib/weather/types";
 
@@ -107,13 +108,16 @@ export function WeatherStage() {
     [],
   );
 
+  const { realWeather } = useRealLondonWeather();
+
   const room = useWeatherRoom({
+    realWeather,
     onRemoteCast: handleRemoteCast,
   });
 
   const copy = useMemo(
-    () => getWeatherCopy(room.dominant, "rain"),
-    [room.dominant],
+    () => getWeatherCopy(room.dominant, realWeather.faction),
+    [room.dominant, realWeather.faction],
   );
 
   const handleFrameShares = useCallback((shares: WeatherShares) => {
@@ -357,7 +361,7 @@ export function WeatherStage() {
             <span className="text-[#ffe4a6]">{copy.roomSlang}</span> · Actual
             London:{" "}
             <span className="text-[#ffcf70]/75">
-              11°C, Spitting. Typical.
+              {realWeather.tempC}°C, {realWeather.condition}. Typical.
             </span>
           </p>
 
