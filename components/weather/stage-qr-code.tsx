@@ -69,8 +69,8 @@ export function StageQrCode({
           <path d={pathD} fill="#070300" />
         </svg>
       </div>
-      <div className="mono-bulletin text-[10px] uppercase tracking-[0.24em] text-[#ffe4ab]/90 amber-subtle">
-        Scan to cast
+      <div className="mono-bulletin text-[10px] uppercase tracking-[0.2em] text-[#ffe4ab]/90 amber-subtle text-right">
+        Scan · Pick weather · Tap sky
       </div>
     </div>
   );
