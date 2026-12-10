@@ -7,9 +7,20 @@ const defaultUrl = process.env.VERCEL_URL
 
 export const metadata: Metadata = {
   metadataBase: new URL(defaultUrl),
-  title: "Lovely Weather We're Having",
+  title: "Lovely Weather London",
   description:
     "The room decides London's weather in real time — an interactive sodium-light homage to Olafur Eliasson's The Weather Project.",
+  openGraph: {
+    title: "Lovely Weather London",
+    description:
+      "The room decides London's weather in real time — Rain, Fog, or Sun via Supabase Realtime.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Lovely Weather London",
+    description:
+      "The room decides London's weather in real time — Rain, Fog, or Sun via Supabase Realtime.",
+  },
 };
 
 export const viewport: Viewport = {

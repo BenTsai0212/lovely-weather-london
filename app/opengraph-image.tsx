@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 
 export const alt =
-  "Lovely Weather We're Having — Interactive London weather homage to Olafur Eliasson";
+  "Lovely Weather London — Interactive London weather homage to Olafur Eliasson";
 export const size = {
   width: 1200,
   height: 630,
