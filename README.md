@@ -1,4 +1,4 @@
-# Lovely Weather We're Having
+# Lovely Weather London
 
 **The room decides London's weather.** Pick a faction (**Rain**, **Fog**, or **Sun**), cast weather from your phone onto a shared monochrome sodium-amber London skyline, watch the city transform in real time from the room's last 60 seconds of casts, and compare the room's verdict against actual live London weather.
 
