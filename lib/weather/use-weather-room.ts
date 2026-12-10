@@ -129,6 +129,9 @@ export function useWeatherRoom({
         userIdRef.current = session.user.id;
         setUserId(session.user.id);
         setAuthStatus("ready");
+        if (session.access_token) {
+          supabase.realtime.setAuth(session.access_token);
+        }
       }
     });
 
@@ -240,17 +243,26 @@ export function useWeatherRoom({
       )
       .subscribe((status) => {
         if (!cancelled) {
-          setRealtimeConnected(status === "SUBSCRIBED");
+          const isSub = status === "SUBSCRIBED";
+          setRealtimeConnected(isSub);
+          if (isSub) {
+            void fetchRecentCasts();
+          }
         }
       });
 
-    // Periodic 1s prune of casts older than 60s
+    // Periodic 1s prune of casts older than 60s + 6s fallback reconcile if socket ever stalls
+    let tickCount = 0;
     const pruneTimer = window.setInterval(() => {
+      tickCount++;
       const cutoff = Date.now() - WINDOW_MS;
       setCasts((prev) => {
         const filtered = prev.filter((c) => c.created_at_ms >= cutoff);
         return filtered.length === prev.length ? prev : filtered;
       });
+      if (tickCount % 6 === 0) {
+        void fetchRecentCasts();
+      }
     }, 1000);
 
     return () => {
