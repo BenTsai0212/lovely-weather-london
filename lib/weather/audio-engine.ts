@@ -1,747 +1,819 @@
-import { clamp, weatherIntensity } from "@/lib/weather/tuning";
+import type { DemoTuning } from "@/lib/weather/tuning";
 import type { Faction, WeatherShares } from "@/lib/weather/types";
 
-interface MelodyEvent {
-  /** Beat offset inside 32-beat (8-bar) loop */
-  beat: number;
-  /** MIDI note number */
-  midi: number;
-  /** Duration in beats */
-  dur: number;
-}
+const NOTE = {
+  D2: 73.42,
+  A2: 110.0,
+  D3: 146.83,
+  E3: 164.81,
+  Fs3: 185.0,
+  G3: 196.0,
+  A3: 220.0,
+  B3: 246.94,
+  Cs4: 277.18,
+  D4: 293.66,
+  E4: 329.63,
+  Fs4: 369.99,
+  G4: 392.0,
+  A4: 440.0,
+  B4: 493.88,
+  Cs5: 554.37,
+  D5: 587.33,
+  E5: 659.25,
+  Fs5: 739.99,
+  G5: 783.99,
+  A5: 880.0,
+  B5: 987.77,
+  D6: 1174.66,
+  E6: 1318.51,
+  Fs6: 1479.98,
+  A6: 1760.0,
+} as const;
 
-// Fixed 86 BPM (tempo NEVER changes)
-const BPM = 86;
-const BEAT_SEC = 60 / BPM;
-const LOOP_BEATS = 32;
-const MAX_SFX_VOICES_PER_SEC = 18;
-
-// "London Bridge Is Falling Down" in D Major (public domain)
-const LONDON_BRIDGE_MELODY: MelodyEvent[] = [
-  // Bar 1 (D): Lon-don Bridge is
-  { beat: 0, midi: 69, dur: 1.5 }, // A4
-  { beat: 1.5, midi: 71, dur: 0.5 }, // B4
-  { beat: 2, midi: 69, dur: 1 }, // A4
-  { beat: 3, midi: 67, dur: 1 }, // G4
-  // Bar 2 (D): fall-ing down,
-  { beat: 4, midi: 66, dur: 1 }, // F#4
-  { beat: 5, midi: 67, dur: 1 }, // G4
-  { beat: 6, midi: 69, dur: 2 }, // A4
-  // Bar 3 (A7): fall-ing down,
-  { beat: 8, midi: 64, dur: 1 }, // E4
-  { beat: 9, midi: 66, dur: 1 }, // F#4
-  { beat: 10, midi: 67, dur: 2 }, // G4
-  // Bar 4 (D): fall-ing down.
-  { beat: 12, midi: 66, dur: 1 }, // F#4
-  { beat: 13, midi: 67, dur: 1 }, // G4
-  { beat: 14, midi: 69, dur: 2 }, // A4
-  // Bar 5 (D): Lon-don Bridge is
-  { beat: 16, midi: 69, dur: 1.5 }, // A4
-  { beat: 17.5, midi: 71, dur: 0.5 }, // B4
-  { beat: 18, midi: 69, dur: 1 }, // A4
-  { beat: 19, midi: 67, dur: 1 }, // G4
-  // Bar 6 (D): fall-ing down,
-  { beat: 20, midi: 66, dur: 1 }, // F#4
-  { beat: 21, midi: 67, dur: 1 }, // G4
-  { beat: 22, midi: 69, dur: 2 }, // A4
-  // Bar 7 (A7): My fair
-  { beat: 24, midi: 64, dur: 2 }, // E4
-  { beat: 26, midi: 69, dur: 2 }, // A4
-  // Bar 8 (D): la-dy.
-  { beat: 28, midi: 66, dur: 1 }, // F#4
-  { beat: 29, midi: 62, dur: 3 }, // D4
+const LONDON_BRIDGE: Array<[number, number, number, number]> = [
+  [0.0, NOTE.A4, 1.4, 0.9],
+  [1.5, NOTE.B4, 0.45, 0.72],
+  [2.0, NOTE.A4, 0.9, 0.8],
+  [3.0, NOTE.G4, 0.9, 0.78],
+  [4.0, NOTE.Fs4, 0.9, 0.85],
+  [5.0, NOTE.G4, 0.9, 0.8],
+  [6.0, NOTE.A4, 1.85, 0.92],
+  [8.0, NOTE.E4, 0.9, 0.82],
+  [9.0, NOTE.Fs4, 0.9, 0.8],
+  [10.0, NOTE.G4, 1.85, 0.88],
+  [12.0, NOTE.Fs4, 0.9, 0.82],
+  [13.0, NOTE.G4, 0.9, 0.84],
+  [14.0, NOTE.A4, 1.85, 0.92],
+  [16.0, NOTE.A4, 1.4, 0.92],
+  [17.5, NOTE.B4, 0.45, 0.75],
+  [18.0, NOTE.A4, 0.9, 0.82],
+  [19.0, NOTE.G4, 0.9, 0.8],
+  [20.0, NOTE.Fs4, 0.9, 0.86],
+  [21.0, NOTE.G4, 0.9, 0.82],
+  [22.0, NOTE.A4, 1.85, 0.92],
+  [24.0, NOTE.E4, 1.85, 0.84],
+  [26.0, NOTE.A4, 1.85, 0.88],
+  [28.0, NOTE.Fs4, 0.95, 0.85],
+  [29.0, NOTE.D4, 2.75, 0.95],
 ];
 
-// Bar-by-bar chord voicing for Sun warm pad (8 bars, 4 beats each)
-const BAR_CHORDS: number[][] = [
-  [50, 57, 62, 66], // Bar 1: D major
-  [50, 57, 62, 66], // Bar 2: D major
-  [45, 52, 57, 61, 67], // Bar 3: A7
-  [50, 57, 62, 66], // Bar 4: D major
-  [50, 57, 62, 66], // Bar 5: D major
-  [50, 57, 62, 66], // Bar 6: D major
-  [45, 52, 57, 61, 67], // Bar 7: A7
-  [50, 57, 62, 66], // Bar 8: D major
+const SUN_CHORDS: number[][] = [
+  [NOTE.D3, NOTE.A3, NOTE.Fs4, NOTE.Cs5],
+  [NOTE.D3, NOTE.A3, NOTE.Fs4, NOTE.E5],
+  [NOTE.A3, NOTE.E4, NOTE.G4, NOTE.Cs5],
+  [NOTE.D3, NOTE.A3, NOTE.Fs4, NOTE.Cs5],
+  [NOTE.D3, NOTE.A3, NOTE.Fs4, NOTE.E5],
+  [NOTE.G3, NOTE.D4, NOTE.B4, NOTE.Fs5],
+  [NOTE.A3, NOTE.E4, NOTE.A4, NOTE.Cs5],
+  [NOTE.D3, NOTE.A3, NOTE.Fs4, NOTE.D5],
 ];
 
-const RAIN_PENTATONIC_MIDI = [74, 76, 78, 81, 83, 86, 88, 90]; // High D major pentatonic
-
-function midiToHz(midi: number): number {
-  return 440 * Math.pow(2, (midi - 69) / 12);
+export interface CastSfxOptions {
+  fromBottomBreath?: boolean;
+  shakeDir?: number;
+  sunFriction?: number;
 }
 
-function createReverbImpulse(
-  ctx: AudioContext,
-  durationSec = 4.4,
-  decay = 2.6,
-): AudioBuffer {
-  const rate = ctx.sampleRate;
-  const length = Math.floor(rate * durationSec);
-  const buffer = ctx.createBuffer(2, length, rate);
-  for (let ch = 0; ch < 2; ch++) {
-    const data = buffer.getChannelData(ch);
-    let lp = 0;
-    for (let i = 0; i < length; i++) {
-      const t = i / length;
-      const white = Math.random() * 2 - 1;
-      // Gentle dark lowpass smoothing for lush foggy tail
-      lp = lp * 0.72 + white * 0.28;
-      data[i] = lp * Math.pow(1 - t, decay);
-    }
-  }
-  return buffer;
-}
+export class MuseumAudioEngine {
+  public ctx: AudioContext | null = null;
+  public ready = false;
+  public soundEnabled = false;
+  public audioUnlocked = false;
+  public stagePhoneSilentMelody = false;
 
-function createRainNoiseBuffer(ctx: AudioContext, seconds = 2.5): AudioBuffer {
-  const rate = ctx.sampleRate;
-  const length = Math.floor(rate * seconds);
-  const buffer = ctx.createBuffer(1, length, rate);
-  const data = buffer.getChannelData(0);
-  let b0 = 0;
-  let b1 = 0;
-  let b2 = 0;
-  for (let i = 0; i < length; i++) {
-    const white = Math.random() * 2 - 1;
-    b0 = 0.997 * b0 + white * 0.029;
-    b1 = 0.985 * b1 + white * 0.032;
-    b2 = 0.95 * b2 + white * 0.048;
-    data[i] = (b0 + b1 + b2 + white * 0.14) * 0.55;
-  }
-  return buffer;
-}
-
-export class WeatherAudioEngine {
-  private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private musicBus: GainNode | null = null;
-  private sfxBus: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private melodyInput: GainNode | null = null;
   private rainFilter: BiquadFilterNode | null = null;
   private sunShelf: BiquadFilterNode | null = null;
-  private rainDelay: DelayNode | null = null;
-  private rainDelayWet: GainNode | null = null;
-  private rainDelayFeedback: GainNode | null = null;
-  private rainNoiseGain: GainNode | null = null;
-  private fogReverb: ConvolverNode | null = null;
-  private fogReverbWet: GainNode | null = null;
-  private padBus: GainNode | null = null;
+  private rainDelaySend: GainNode | null = null;
+  private fogReverbSend: GainNode | null = null;
+  private fogDriftLfoGain: GainNode | null = null;
+  private sunPadGain: GainNode | null = null;
+  private sunPadOscs: OscillatorNode[] = [];
+  private rainBedGain: GainNode | null = null;
+  private fogBedGain: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private reverbNode: ConvolverNode | null = null;
+  private noiseBuf: AudioBuffer | null = null;
 
+  private nextLoopStart = 0;
+  private noteIdx = 0;
   private schedulerId: number | null = null;
-  private loopStartTime = 0;
-  private lastScheduledStep = -1;
-  private lastScheduledBar = -1;
-  private lastFoghornTime = 0;
+  private sfxTriggerTimes: number[] = [];
 
-  private shares: WeatherShares = { rain: 0.34, fog: 0.33, sun: 0.33 };
-  private muted = false;
-  private stageMode = false;
-  private volume = 0.72;
-  private unlocked = false;
+  private getTuning: () => DemoTuning;
+  private getPower: () => WeatherShares;
+  private onFoghorn?: () => void;
+  private onBigBen?: () => void;
 
-  // Rolling 1-second timestamps for 18 voices/sec cap + glitch shatter detection
-  private recentVoiceTimestamps: number[] = [];
-  private onFoghornCallback: (() => void) | null = null;
-
-  constructor(options?: { stageMode?: boolean; onFoghorn?: () => void }) {
-    this.stageMode = Boolean(options?.stageMode);
-    this.onFoghornCallback = options?.onFoghorn ?? null;
+  constructor(opts: {
+    getTuning: () => DemoTuning;
+    getPower: () => WeatherShares;
+    stagePhoneSilentMelody?: boolean;
+    onFoghorn?: () => void;
+    onBigBen?: () => void;
+  }) {
+    this.getTuning = opts.getTuning;
+    this.getPower = opts.getPower;
+    this.stagePhoneSilentMelody = Boolean(opts.stagePhoneSilentMelody);
+    this.onFoghorn = opts.onFoghorn;
+    this.onBigBen = opts.onBigBen;
   }
 
-  public isUnlocked(): boolean {
-    return this.unlocked;
+  public init(): void {
+    if (this.ready || typeof window === "undefined") return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    this.ctx = ctx;
+    const tuning = this.getTuning();
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.knee.value = 18;
+    comp.ratio.value = 6;
+    comp.attack.value = 0.004;
+    comp.release.value = 0.16;
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = 0.0001;
+    comp.connect(masterGain);
+    masterGain.connect(ctx.destination);
+    this.compressor = comp;
+    this.masterGain = masterGain;
+
+    const melodyInput = ctx.createGain();
+    melodyInput.gain.value = tuning.audio.melodyGain;
+    this.melodyInput = melodyInput;
+
+    const driftDelay = ctx.createDelay(0.1);
+    driftDelay.delayTime.value = 0.016;
+    const driftLfo = ctx.createOscillator();
+    driftLfo.type = "sine";
+    driftLfo.frequency.value = 0.24;
+    const driftLfoGain = ctx.createGain();
+    driftLfoGain.gain.value = 0.0002;
+    driftLfo.connect(driftLfoGain);
+    driftLfoGain.connect(driftDelay.delayTime);
+    driftLfo.start();
+    this.fogDriftLfoGain = driftLfoGain;
+
+    const rainFilter = ctx.createBiquadFilter();
+    rainFilter.type = "lowpass";
+    rainFilter.frequency.value = 3400;
+    rainFilter.Q.value = 0.85;
+    this.rainFilter = rainFilter;
+
+    const sunShelf = ctx.createBiquadFilter();
+    sunShelf.type = "highshelf";
+    sunShelf.frequency.value = 2200;
+    sunShelf.gain.value = 0;
+    this.sunShelf = sunShelf;
+
+    melodyInput.connect(driftDelay);
+    driftDelay.connect(rainFilter);
+    rainFilter.connect(sunShelf);
+    sunShelf.connect(comp);
+
+    const rainDelaySend = ctx.createGain();
+    rainDelaySend.gain.value = 0.1;
+    const delayL = ctx.createDelay(1.0);
+    delayL.delayTime.value = 0.348;
+    const delayFb = ctx.createGain();
+    delayFb.gain.value = 0.44;
+    const delayTone = ctx.createBiquadFilter();
+    delayTone.type = "bandpass";
+    delayTone.frequency.value = 1350;
+    delayTone.Q.value = 1.1;
+
+    sunShelf.connect(rainDelaySend);
+    rainDelaySend.connect(delayL);
+    delayL.connect(delayTone);
+    delayTone.connect(delayFb);
+    delayFb.connect(delayL);
+    delayTone.connect(comp);
+    this.rainDelaySend = rainDelaySend;
+
+    const convolver = ctx.createConvolver();
+    convolver.buffer = this.createImpulseResponse(ctx, 4.4, 2.6);
+    this.reverbNode = convolver;
+
+    const fogReverbSend = ctx.createGain();
+    fogReverbSend.gain.value = 0.22;
+    const reverbDamp = ctx.createBiquadFilter();
+    reverbDamp.type = "lowpass";
+    reverbDamp.frequency.value = 2300;
+
+    sunShelf.connect(fogReverbSend);
+    fogReverbSend.connect(convolver);
+    convolver.connect(reverbDamp);
+    reverbDamp.connect(comp);
+    this.fogReverbSend = fogReverbSend;
+
+    const sfxBus = ctx.createGain();
+    sfxBus.gain.value = tuning.audio.castSfxGain;
+    const sfxReverbSend = ctx.createGain();
+    sfxReverbSend.gain.value = 0.4;
+    sfxBus.connect(comp);
+    sfxBus.connect(sfxReverbSend);
+    sfxReverbSend.connect(convolver);
+    this.sfxBus = sfxBus;
+
+    const sunPadGain = ctx.createGain();
+    sunPadGain.gain.value = 0.0001;
+    const sunPadFilter = ctx.createBiquadFilter();
+    sunPadFilter.type = "lowpass";
+    sunPadFilter.frequency.value = 1300;
+    sunPadFilter.connect(sunPadGain);
+    sunPadGain.connect(comp);
+    sunPadGain.connect(convolver);
+    this.sunPadGain = sunPadGain;
+
+    this.sunPadOscs = SUN_CHORDS[0].map((freq, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = idx === 0 ? "sine" : "triangle";
+      osc.frequency.value = freq;
+      osc.detune.value = (idx - 1.5) * 4.5;
+      const vGain = ctx.createGain();
+      vGain.gain.value = idx === 0 ? 0.26 : 0.14;
+      osc.connect(vGain);
+      vGain.connect(sunPadFilter);
+      osc.start();
+      return osc;
+    });
+
+    const noiseBuf = this.createNoiseBuffer(ctx, 3.0);
+    this.noiseBuf = noiseBuf;
+
+    const rainNoise = ctx.createBufferSource();
+    rainNoise.buffer = noiseBuf;
+    rainNoise.loop = true;
+    const rainBand = ctx.createBiquadFilter();
+    rainBand.type = "bandpass";
+    rainBand.frequency.value = 2800;
+    rainBand.Q.value = 0.6;
+    const rainBedGain = ctx.createGain();
+    rainBedGain.gain.value = 0.0001;
+    rainNoise.connect(rainBand);
+    rainBand.connect(rainBedGain);
+    rainBedGain.connect(comp);
+    rainNoise.start();
+    this.rainBedGain = rainBedGain;
+
+    const fogNoise = ctx.createBufferSource();
+    fogNoise.buffer = noiseBuf;
+    fogNoise.loop = true;
+    const fogLow = ctx.createBiquadFilter();
+    fogLow.type = "bandpass";
+    fogLow.frequency.value = 320;
+    fogLow.Q.value = 1.9;
+    const fogBedGain = ctx.createGain();
+    fogBedGain.gain.value = 0.0001;
+    fogNoise.connect(fogLow);
+    fogLow.connect(fogBedGain);
+    fogBedGain.connect(comp);
+    fogNoise.start();
+    this.fogBedGain = fogBedGain;
+
+    this.nextLoopStart = ctx.currentTime + 0.08;
+    this.noteIdx = 0;
+    this.ready = true;
+    this.schedulerId = window.setInterval(() => this.scheduleMelody(), 25);
   }
 
-  public isMuted(): boolean {
-    return this.muted;
-  }
-
-  public setStageMode(stageMode: boolean): void {
-    this.stageMode = stageMode;
-    this.applyVolumeState();
-  }
-
-  public setMuted(muted: boolean): void {
-    this.muted = muted;
-    this.applyVolumeState();
-  }
-
-  public setVolume(vol: number): void {
-    this.volume = clamp(vol, 0, 1);
-    this.applyVolumeState();
-  }
-
-  /**
-   * Must be called synchronously inside a user gesture handler (iOS Safari requirement).
-   */
-  public unlock(): void {
-    if (typeof window === "undefined") return;
-
-    if (!this.ctx) {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (!AudioCtx) return;
-
-      const ctx = new AudioCtx();
-      this.ctx = ctx;
-
-      // Master compressor preventing distortion during crowd surges
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -14;
-      compressor.knee.value = 18;
-      compressor.ratio.value = 8;
-      compressor.attack.value = 0.004;
-      compressor.release.value = 0.16;
-
-      const masterGain = ctx.createGain();
-      masterGain.gain.value = this.muted ? 0 : this.volume;
-      this.masterGain = masterGain;
-
-      masterGain.connect(compressor);
-      compressor.connect(ctx.destination);
-
-      // Music bus -> Rain lowpass -> Sun highshelf -> Master
-      const musicBus = ctx.createGain();
-      musicBus.gain.value = this.stageMode ? 0 : 0.72;
-      this.musicBus = musicBus;
-
-      const rainFilter = ctx.createBiquadFilter();
-      rainFilter.type = "lowpass";
-      rainFilter.frequency.value = 7200;
-      rainFilter.Q.value = 0.7;
-      this.rainFilter = rainFilter;
-
-      const sunShelf = ctx.createBiquadFilter();
-      sunShelf.type = "highshelf";
-      sunShelf.frequency.value = 2400;
-      sunShelf.gain.value = 0;
-      this.sunShelf = sunShelf;
-
-      musicBus.connect(rainFilter);
-      rainFilter.connect(sunShelf);
-      sunShelf.connect(masterGain);
-
-      // Rain pitter-patter delay send
-      const rainDelay = ctx.createDelay(1.0);
-      rainDelay.delayTime.value = BEAT_SEC * 0.375; // Dotted 16th/8th raindrop echo
-      const rainDelayFeedback = ctx.createGain();
-      rainDelayFeedback.gain.value = 0.18;
-      const rainDelayWet = ctx.createGain();
-      rainDelayWet.gain.value = 0.0;
-      rainFilter.connect(rainDelay);
-      rainDelay.connect(rainDelayFeedback);
-      rainDelayFeedback.connect(rainDelay);
-      rainDelay.connect(rainDelayWet);
-      rainDelayWet.connect(masterGain);
-      this.rainDelay = rainDelay;
-      this.rainDelayFeedback = rainDelayFeedback;
-      this.rainDelayWet = rainDelayWet;
-
-      // Fog 4.4s Convolution Reverb send
-      const fogReverb = ctx.createConvolver();
-      fogReverb.buffer = createReverbImpulse(ctx, 4.4, 2.5);
-      const fogReverbWet = ctx.createGain();
-      fogReverbWet.gain.value = 0.08;
-      sunShelf.connect(fogReverb);
-      fogReverb.connect(fogReverbWet);
-      fogReverbWet.connect(masterGain);
-      this.fogReverb = fogReverb;
-      this.fogReverbWet = fogReverbWet;
-
-      // Sun warm chord pad bus
-      const padBus = ctx.createGain();
-      padBus.gain.value = 0.0;
-      padBus.connect(sunShelf);
-      this.padBus = padBus;
-
-      // Subtle continuous rain ambience noise bed
-      const rainNoise = ctx.createBufferSource();
-      rainNoise.buffer = createRainNoiseBuffer(ctx, 2.5);
-      rainNoise.loop = true;
-      const rainNoiseFilter = ctx.createBiquadFilter();
-      rainNoiseFilter.type = "bandpass";
-      rainNoiseFilter.frequency.value = 1550;
-      rainNoiseFilter.Q.value = 0.65;
-      const rainNoiseGain = ctx.createGain();
-      rainNoiseGain.gain.value = 0;
-      rainNoise.connect(rainNoiseFilter);
-      rainNoiseFilter.connect(rainNoiseGain);
-      rainNoiseGain.connect(masterGain);
-      rainNoise.start();
-      this.rainNoiseGain = rainNoiseGain;
-
-      // Dedicated SFX bus (remains ultra-light in ?stage=1 mode)
-      const sfxBus = ctx.createGain();
-      sfxBus.gain.value = this.stageMode ? 0.14 : 0.85;
-      sfxBus.connect(masterGain);
-      // Also lightly feed fog reverb for atmospheric tail
-      sfxBus.connect(fogReverb);
-      this.sfxBus = sfxBus;
-
-      this.loopStartTime = ctx.currentTime + 0.08;
-      this.lastScheduledStep = -1;
-      this.lastScheduledBar = -1;
-      this.lastFoghornTime = ctx.currentTime;
-
-      this.startScheduler();
-    }
-
-    if (this.ctx && this.ctx.state === "suspended") {
-      void this.ctx.resume();
-    }
-    this.unlocked = true;
-    this.applyVolumeState();
-  }
-
-  private applyVolumeState(): void {
-    if (!this.ctx || !this.masterGain || !this.musicBus || !this.sfxBus) return;
-    const now = this.ctx.currentTime;
-    this.masterGain.gain.setTargetAtTime(
-      this.muted ? 0 : this.volume,
-      now,
-      0.04,
-    );
-    // In ?stage=1 mode, audience phone mutes the main loop so big screen owns the room PA
-    this.musicBus.gain.setTargetAtTime(this.stageMode ? 0 : 0.72, now, 0.08);
-    this.sfxBus.gain.setTargetAtTime(this.stageMode ? 0.14 : 0.85, now, 0.08);
-  }
-
-  public updateShares(shares: WeatherShares): void {
-    this.shares = { ...shares };
-    if (!this.ctx || !this.unlocked) return;
-
-    const now = this.ctx.currentTime;
-    const rainInt = weatherIntensity(shares.rain);
-    const fogInt = weatherIntensity(shares.fog);
-    const sunInt = weatherIntensity(shares.sun);
-
-    // Rain: progressively muffled low-pass ("listening through rain-streaked glass")
-    if (this.rainFilter) {
-      const targetFreq = 8200 - rainInt * 7450 + sunInt * 2600;
-      this.rainFilter.frequency.setTargetAtTime(
-        clamp(targetFreq, 640, 11500),
-        now,
-        0.15,
-      );
-    }
-    if (this.rainDelayWet && this.rainDelayFeedback) {
-      this.rainDelayWet.gain.setTargetAtTime(rainInt * 0.34, now, 0.2);
-      this.rainDelayFeedback.gain.setTargetAtTime(
-        0.16 + rainInt * 0.32,
-        now,
-        0.2,
-      );
-    }
-    if (this.rainNoiseGain) {
-      this.rainNoiseGain.gain.setTargetAtTime(
-        this.stageMode ? 0 : rainInt * 0.055,
-        now,
-        0.25,
-      );
-    }
-
-    // Fog: 4.4s convolution reverb wet send
-    if (this.fogReverbWet) {
-      this.fogReverbWet.gain.setTargetAtTime(
-        0.08 + fogInt * 0.78,
-        now,
-        0.2,
-      );
-    }
-
-    // Sun: high-shelf lift + warm chord pad swell
-    if (this.sunShelf) {
-      this.sunShelf.gain.setTargetAtTime(
-        sunInt * 6.5 - rainInt * 2.5,
-        now,
-        0.18,
-      );
-    }
-    if (this.padBus) {
-      this.padBus.gain.setTargetAtTime(
-        this.stageMode ? 0 : sunInt * 0.34,
-        now,
-        0.28,
-      );
-    }
-
-    // Fog > 60%: occasional distant low Thames fifth foghorn
-    if (
-      !this.stageMode &&
-      !this.muted &&
-      shares.fog > 0.6 &&
-      now - this.lastFoghornTime > 11.5
-    ) {
-      this.lastFoghornTime = now + Math.random() * 4.5;
-      this.playFoghorn(now + 0.05);
-    }
-  }
-
-  private startScheduler(): void {
-    if (this.schedulerId !== null) return;
-    this.schedulerId = window.setInterval(() => this.tickScheduler(), 50);
-  }
-
-  private tickScheduler(): void {
-    if (!this.ctx || this.ctx.state !== "running") return;
-    if (this.stageMode || this.muted) return;
-
-    const now = this.ctx.currentTime;
-    const lookAhead = 0.14;
-    const elapsedBeats = (now - this.loopStartTime) / BEAT_SEC;
-    if (elapsedBeats < -1) return;
-
-    const currentCycle = Math.floor(Math.max(0, elapsedBeats) / LOOP_BEATS);
-    const beatInLoop = ((elapsedBeats % LOOP_BEATS) + LOOP_BEATS) % LOOP_BEATS;
-
-    // Schedule melody notes within lookahead
-    for (let i = 0; i < LONDON_BRIDGE_MELODY.length; i++) {
-      const ev = LONDON_BRIDGE_MELODY[i];
-      const absStep = currentCycle * LONDON_BRIDGE_MELODY.length + i;
-      const noteTime =
-        this.loopStartTime + (currentCycle * LOOP_BEATS + ev.beat) * BEAT_SEC;
-
-      if (
-        absStep > this.lastScheduledStep &&
-        noteTime >= now - 0.02 &&
-        noteTime <= now + lookAhead
-      ) {
-        this.scheduleCelestaNote(ev.midi, noteTime, ev.dur * BEAT_SEC);
-        this.lastScheduledStep = absStep;
+  private createImpulseResponse(
+    ctx: AudioContext,
+    duration: number,
+    decay: number,
+  ): AudioBuffer {
+    const len = Math.floor(ctx.sampleRate * duration);
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        const env = Math.pow(1 - i / len, decay);
+        const raw = (Math.random() * 2 - 1) * env;
+        lp = lp * 0.72 + raw * 0.28;
+        data[i] = lp;
       }
     }
+    return buf;
+  }
 
-    // Schedule bar-level warm Sun chord pad (never changes tempo)
-    const barIdx = Math.floor(beatInLoop / 4);
-    const absBar = currentCycle * 8 + barIdx;
-    const barStartTime =
-      this.loopStartTime + (currentCycle * LOOP_BEATS + barIdx * 4) * BEAT_SEC;
+  private createNoiseBuffer(ctx: AudioContext, duration: number): AudioBuffer {
+    const len = Math.floor(ctx.sampleRate * duration);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.95 * b2 + white * 0.048;
+      data[i] = (b0 + b1 + b2 + white * 0.18) * 0.35;
+    }
+    return buf;
+  }
 
+  public setEnabled(on: boolean): void {
+    if (on && !this.ready) this.init();
+    if (!this.ctx || !this.masterGain) return;
+    if (on && this.ctx.state === "suspended") {
+      void this.ctx.resume();
+    }
+    this.soundEnabled = on;
+    this.audioUnlocked = true;
+    const now = this.ctx.currentTime;
+    this.masterGain.gain.setTargetAtTime(
+      on ? this.getTuning().audio.masterVolume : 0.0001,
+      now,
+      0.08,
+    );
+  }
+
+  private scheduleMelody(): void {
+    if (!this.ready || !this.soundEnabled || !this.ctx) return;
+    const ctx = this.ctx;
+    const beatSec = 60 / this.getTuning().audio.tempoBpm;
+    const loopBeats = 32;
+    const lookahead = 0.14;
+
+    // Catch up if browser backgrounded tab for a while
+    if (this.nextLoopStart < ctx.currentTime - loopBeats * beatSec) {
+      this.nextLoopStart = ctx.currentTime + 0.05;
+      this.noteIdx = 0;
+    }
+
+    while (true) {
+      const [beatOffset, freq, durBeats, vel] = LONDON_BRIDGE[this.noteIdx];
+      const noteTime = this.nextLoopStart + beatOffset * beatSec;
+      if (noteTime > ctx.currentTime + lookahead) break;
+
+      if (noteTime >= ctx.currentTime - 0.05 && !this.stagePhoneSilentMelody) {
+        this.triggerMelodyNote(noteTime, freq, durBeats * beatSec, vel);
+        const bar = Math.floor(beatOffset / 4);
+        const chord = SUN_CHORDS[bar % SUN_CHORDS.length];
+        chord.forEach((f, idx) => {
+          this.sunPadOscs[idx]?.frequency.setTargetAtTime(f, noteTime, 0.18);
+        });
+      }
+
+      this.noteIdx++;
+      if (this.noteIdx >= LONDON_BRIDGE.length) {
+        this.noteIdx = 0;
+        this.nextLoopStart += loopBeats * beatSec;
+      }
+    }
+  }
+
+  private triggerMelodyNote(
+    time: number,
+    freq: number,
+    dur: number,
+    vel: number,
+  ): void {
+    if (!this.ctx || !this.melodyInput) return;
+    const ctx = this.ctx;
+    const power = this.getPower();
+    const tuning = this.getTuning();
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, time);
+    env.gain.linearRampToValueAtTime(0.32 * vel, time + 0.012);
+    env.gain.exponentialRampToValueAtTime(
+      0.08 * vel,
+      time + Math.min(dur * 0.7, 0.45),
+    );
+    env.gain.exponentialRampToValueAtTime(0.0001, time + dur + 0.35);
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = "triangle";
+    osc1.frequency.setValueAtTime(freq, time);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = "sine";
+    osc2.frequency.setValueAtTime(freq * 2, time);
+    const harmGain = ctx.createGain();
+    harmGain.gain.setValueAtTime(0.14 + power.sun * 0.16, time);
+
+    osc1.connect(env);
+    osc2.connect(harmGain);
+    harmGain.connect(env);
+    env.connect(this.melodyInput);
+
+    osc1.start(time);
+    osc2.start(time);
+    osc1.stop(time + dur + 0.42);
+    osc2.stop(time + dur + 0.42);
+
+    if (power.sun > 0.32) {
+      const sunAmt =
+        Math.min(1, (power.sun - 0.32) / 0.55) * tuning.audio.sunOctaveGain;
+      const octEnv = ctx.createGain();
+      octEnv.gain.setValueAtTime(0.0001, time);
+      octEnv.gain.linearRampToValueAtTime(sunAmt * vel, time + 0.006);
+      octEnv.gain.exponentialRampToValueAtTime(
+        0.0001,
+        time + Math.min(dur + 0.3, 0.85),
+      );
+
+      const octOsc = ctx.createOscillator();
+      octOsc.type = "sine";
+      octOsc.frequency.setValueAtTime(freq * 2, time);
+      octOsc.connect(octEnv);
+      octEnv.connect(this.melodyInput);
+      octOsc.start(time);
+      octOsc.stop(time + 0.9);
+    }
+  }
+
+  public triggerFoghorn(): void {
+    this.onFoghorn?.();
     if (
-      absBar > this.lastScheduledBar &&
-      barStartTime >= now - 0.04 &&
-      barStartTime <= now + lookAhead
+      !this.ready ||
+      !this.soundEnabled ||
+      this.stagePhoneSilentMelody ||
+      !this.ctx ||
+      !this.compressor ||
+      !this.reverbNode
     ) {
-      this.scheduleSunChordPad(BAR_CHORDS[barIdx], barStartTime, 4 * BEAT_SEC);
-      this.lastScheduledBar = absBar;
-    }
-  }
-
-  private scheduleCelestaNote(
-    midi: number,
-    time: number,
-    durSec: number,
-  ): void {
-    if (!this.ctx || !this.musicBus) return;
-    const ctx = this.ctx;
-    const fogInt = weatherIntensity(this.shares.fog);
-    const sunShare = this.shares.sun;
-
-    // Slow LFO pitch drift in Fog
-    const driftCents =
-      fogInt > 0.02
-        ? Math.sin(time * 1.35) * (28 * fogInt)
-        : 0;
-
-    const baseFreq = midiToHz(midi);
-
-    // Warm electric celesta / music-box fundamental
-    const osc = ctx.createOscillator();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(baseFreq, time);
-    if (driftCents !== 0) {
-      osc.detune.setValueAtTime(driftCents, time);
-      osc.detune.linearRampToValueAtTime(-driftCents * 0.7, time + durSec);
+      return;
     }
 
-    // Soft bell overtone (2x harmonic)
-    const overtone = ctx.createOscillator();
-    overtone.type = "triangle";
-    overtone.frequency.setValueAtTime(baseFreq * 2, time);
-    if (driftCents !== 0) {
-      overtone.detune.setValueAtTime(driftCents * 1.1, time);
-    }
-
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(0.24, time + 0.012);
-    env.gain.exponentialRampToValueAtTime(0.0008, time + Math.max(0.45, durSec * 1.45));
-
-    const overGain = ctx.createGain();
-    overGain.gain.setValueAtTime(0.0001, time);
-    overGain.gain.linearRampToValueAtTime(0.055, time + 0.008);
-    overGain.gain.exponentialRampToValueAtTime(0.0005, time + Math.max(0.25, durSec * 0.7));
-
-    osc.connect(env);
-    overtone.connect(overGain);
-    overGain.connect(env);
-    env.connect(this.musicBus);
-
-    const stopAt = time + Math.max(0.6, durSec * 1.6);
-    osc.start(time);
-    overtone.start(time);
-    osc.stop(stopAt);
-    overtone.stop(stopAt);
-
-    // Sun > 55%: crystalline high-octave shimmer harmonic
-    if (sunShare > 0.55) {
-      const shimmerAmt = clamp((sunShare - 0.55) / 0.35, 0, 1);
-      const hi = ctx.createOscillator();
-      hi.type = "sine";
-      hi.frequency.setValueAtTime(midiToHz(midi + 12), time);
-      const hiEnv = ctx.createGain();
-      hiEnv.gain.setValueAtTime(0.0001, time);
-      hiEnv.gain.linearRampToValueAtTime(0.08 * shimmerAmt, time + 0.015);
-      hiEnv.gain.exponentialRampToValueAtTime(0.0005, time + Math.max(0.4, durSec * 1.2));
-      hi.connect(hiEnv);
-      hiEnv.connect(this.musicBus);
-      hi.start(time);
-      hi.stop(time + Math.max(0.5, durSec * 1.3));
-    }
-  }
-
-  private scheduleSunChordPad(
-    chordMidis: number[],
-    time: number,
-    durSec: number,
-  ): void {
-    if (!this.ctx || !this.padBus) return;
-    if (this.shares.sun < 0.18) return;
-    const ctx = this.ctx;
-
-    for (const midi of chordMidis) {
-      const osc = ctx.createOscillator();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(midiToHz(midi), time);
-
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0.0001, time);
-      env.gain.linearRampToValueAtTime(0.065, time + 0.65);
-      env.gain.setValueAtTime(0.055, time + durSec - 0.5);
-      env.gain.exponentialRampToValueAtTime(0.0005, time + durSec + 0.35);
-
-      osc.connect(env);
-      env.connect(this.padBus);
-      osc.start(time);
-      osc.stop(time + durSec + 0.45);
-    }
-  }
-
-  private playFoghorn(time: number): void {
-    if (!this.ctx || !this.masterGain || !this.fogReverb) return;
-    const ctx = this.ctx;
-    this.onFoghornCallback?.();
-
-    // Distant low Thames perfect fifth: D2 (73.4Hz) + A2 (110Hz)
-    const freqs = [73.42, 110.0];
-    const filter = ctx.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.setValueAtTime(290, time);
-    filter.Q.value = 1.8;
-
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(0.16, time + 0.75);
-    env.gain.setValueAtTime(0.14, time + 2.1);
-    env.gain.exponentialRampToValueAtTime(0.0005, time + 3.6);
-
-    filter.connect(env);
-    env.connect(this.masterGain);
-    env.connect(this.fogReverb);
-
-    for (const f of freqs) {
-      const osc = ctx.createOscillator();
-      osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(f, time);
-      osc.frequency.linearRampToValueAtTime(f * 0.985, time + 3.2);
-      osc.connect(filter);
-      osc.start(time);
-      osc.stop(time + 3.7);
-    }
-  }
-
-  /**
-   * Distant low muffled thunder triggered alongside Shard lightning flash (> 65% rain)
-   */
-  public playThunder(): void {
-    if (!this.ctx || !this.masterGain || this.muted || this.stageMode) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-
-    const src = ctx.createBufferSource();
-    src.buffer = createRainNoiseBuffer(ctx, 2.4);
-
-    const lp = ctx.createBiquadFilter();
-    lp.type = "lowpass";
-    lp.frequency.setValueAtTime(140, now);
-    lp.frequency.exponentialRampToValueAtTime(48, now + 2.0);
+    const amp = this.getTuning().audio.foghornGain * 0.32;
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, now);
-    env.gain.linearRampToValueAtTime(0.26, now + 0.14);
-    env.gain.exponentialRampToValueAtTime(0.0008, now + 2.2);
+    env.gain.linearRampToValueAtTime(amp, now + 1.05);
+    env.gain.setValueAtTime(amp * 0.92, now + 2.75);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 4.9);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(150, now);
+    lp.frequency.linearRampToValueAtTime(340, now + 1.3);
+    lp.frequency.exponentialRampToValueAtTime(135, now + 4.7);
+    lp.Q.value = 1.4;
+
+    const voices: Array<[number, OscillatorType, number]> = [
+      [NOTE.D2, "sawtooth", 0.48],
+      [NOTE.D2 * 1.005, "triangle", 0.42],
+      [NOTE.A2, "sawtooth", 0.22],
+    ];
+    voices.forEach(([f, type, g]) => {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f * 0.992, now);
+      osc.frequency.linearRampToValueAtTime(f, now + 0.8);
+      osc.frequency.linearRampToValueAtTime(f * 0.988, now + 4.8);
+      const og = ctx.createGain();
+      og.gain.value = g;
+      osc.connect(og);
+      og.connect(lp);
+      osc.start(now);
+      osc.stop(now + 5.1);
+    });
+
+    const dry = ctx.createGain();
+    dry.gain.value = 0.32;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.95;
+    lp.connect(env);
+    env.connect(dry);
+    env.connect(wet);
+    dry.connect(this.compressor);
+    wet.connect(this.reverbNode);
+  }
+
+  public triggerBigBenBell(): void {
+    this.onBigBen?.();
+    if (
+      !this.ready ||
+      !this.soundEnabled ||
+      !this.ctx ||
+      !this.compressor ||
+      !this.reverbNode
+    ) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const partials: Array<[number, number, number]> = [
+      [82.41, 0.34, 5.4],
+      [164.81, 0.28, 4.6],
+      [196.0, 0.16, 3.5],
+      [246.94, 0.14, 3.0],
+      [329.63, 0.22, 2.5],
+      [493.88, 0.08, 1.4],
+    ];
+
+    const bellBus = ctx.createGain();
+    bellBus.gain.value = 0.55;
+    bellBus.connect(this.compressor);
+    bellBus.connect(this.reverbNode);
+
+    partials.forEach(([freq, amp, decay]) => {
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now);
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(amp, now + 0.015);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + decay);
+      osc.connect(env);
+      env.connect(bellBus);
+      osc.start(now);
+      osc.stop(now + decay + 0.1);
+    });
+  }
+
+  public triggerDistantThunder(): void {
+    if (
+      !this.ready ||
+      !this.soundEnabled ||
+      this.stagePhoneSilentMelody ||
+      !this.noiseBuf ||
+      !this.ctx ||
+      !this.compressor ||
+      !this.reverbNode
+    ) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const start = ctx.currentTime + 0.28;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    src.loop = true;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(135, start);
+    lp.frequency.exponentialRampToValueAtTime(46, start + 2.4);
+    lp.Q.value = 1.6;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, start);
+    env.gain.linearRampToValueAtTime(0.24, start + 0.25);
+    env.gain.exponentialRampToValueAtTime(0.0001, start + 2.6);
 
     src.connect(lp);
     lp.connect(env);
-    env.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + 2.3);
+    env.connect(this.compressor);
+    env.connect(this.reverbNode);
+    src.start(start);
+    src.stop(start + 2.75);
   }
 
-  /**
-   * Cast short SFX with 18 voices/sec cap + automatic stereo glitch shatter in high-density crowd rushes.
-   */
+  public updateWeatherFx(): void {
+    if (!this.ready || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const { rain, fog, sun } = this.getPower();
+    const tuning = this.getTuning();
+    const bgMul = this.stagePhoneSilentMelody ? 0.0 : 1.0;
+
+    this.masterGain?.gain.setTargetAtTime(
+      this.soundEnabled ? tuning.audio.masterVolume : 0.0001,
+      now,
+      0.08,
+    );
+    this.melodyInput?.gain.setTargetAtTime(
+      tuning.audio.melodyGain * bgMul,
+      now,
+      0.1,
+    );
+    this.sfxBus?.gain.setTargetAtTime(tuning.audio.castSfxGain, now, 0.1);
+
+    const targetCutoff =
+      tuning.audio.rainFilterMaxHz -
+      rain * (tuning.audio.rainFilterMaxHz - tuning.audio.rainFilterMinHz) +
+      sun * 1800;
+    this.rainFilter?.frequency.setTargetAtTime(
+      Math.max(260, Math.min(9000, targetCutoff)),
+      now,
+      0.22,
+    );
+    this.rainDelaySend?.gain.setTargetAtTime(
+      (0.04 + rain * tuning.audio.rainDelayMix) * bgMul,
+      now,
+      0.25,
+    );
+    this.rainBedGain?.gain.setTargetAtTime(rain * 0.085 * bgMul, now, 0.3);
+
+    this.fogReverbSend?.gain.setTargetAtTime(
+      (0.14 + fog * tuning.audio.fogReverbMix) * bgMul,
+      now,
+      0.28,
+    );
+    this.fogDriftLfoGain?.gain.setTargetAtTime(
+      0.00015 + fog * tuning.audio.fogPitchDrift,
+      now,
+      0.35,
+    );
+    this.fogBedGain?.gain.setTargetAtTime(fog * 0.065 * bgMul, now, 0.35);
+
+    this.sunShelf?.gain.setTargetAtTime(sun * 7.5 - rain * 4.0, now, 0.25);
+    this.sunPadGain?.gain.setTargetAtTime(
+      0.0001 + sun * tuning.audio.sunPadGain * bgMul,
+      now,
+      0.35,
+    );
+  }
+
   public playCastSfx(
     faction: Faction,
-    options?: { isRemote?: boolean; rubSpeed?: number },
+    panNorm: number,
+    density: number,
+    isLocal: boolean,
+    opts: CastSfxOptions = {},
   ): void {
-    if (!this.ctx || !this.sfxBus || this.muted) return;
-    if (this.stageMode && options?.isRemote) return;
+    if (!this.ready || !this.soundEnabled || !this.ctx || !this.sfxBus) return;
+    const tuning = this.getTuning();
 
-    const nowMs = performance.now();
-    this.recentVoiceTimestamps = this.recentVoiceTimestamps.filter(
-      (t) => nowMs - t < 1000,
-    );
-    if (this.recentVoiceTimestamps.length >= MAX_SFX_VOICES_PER_SEC) {
+    const nowMs = Date.now();
+    const cutoff = nowMs - 1000;
+    while (this.sfxTriggerTimes.length && this.sfxTriggerTimes[0] < cutoff) {
+      this.sfxTriggerTimes.shift();
+    }
+    if (
+      !isLocal &&
+      this.sfxTriggerTimes.length >= tuning.audio.maxSfxVoicesPerSec
+    ) {
       return;
     }
-    this.recentVoiceTimestamps.push(nowMs);
+    this.sfxTriggerTimes.push(nowMs);
 
-    const density = this.recentVoiceTimestamps.length;
-    const glitchShatter = density >= 8;
+    if (this.stagePhoneSilentMelody && !isLocal) return;
+
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const remoteGain = options?.isRemote ? 0.42 : 1.0;
+    const glitch = Math.max(0, Math.min(1, (density - 5) / 14));
+    const amp =
+      (isLocal ? (this.stagePhoneSilentMelody ? 0.45 : 1.0) : 0.5) *
+      (1 - glitch * 0.35);
 
-    // Optional stereo panner (wide stereo scatter during glitch shatter)
     const panner =
       typeof ctx.createStereoPanner === "function"
         ? ctx.createStereoPanner()
         : null;
+    const panVal = Math.max(
+      -0.9,
+      Math.min(
+        0.9,
+        (panNorm * 2 - 1) * 0.75 + (Math.random() - 0.5) * glitch * 0.85,
+      ),
+    );
+    const dest: AudioNode = panner ?? this.sfxBus;
     if (panner) {
-      panner.pan.setValueAtTime(
-        glitchShatter ? (Math.random() * 2 - 1) * 0.88 : (Math.random() - 0.5) * 0.35,
-        now,
-      );
+      panner.pan.value = panVal;
       panner.connect(this.sfxBus);
     }
-    const dest = panner ?? this.sfxBus;
 
     if (faction === "rain") {
-      // Sparkling high celesta / glockenspiel ping
-      const midi =
-        RAIN_PENTATONIC_MIDI[
-          Math.floor(Math.random() * RAIN_PENTATONIC_MIDI.length)
-        ];
-      const freq = midiToHz(midi) * (glitchShatter ? 1 + (Math.random() - 0.5) * 0.12 : 1);
-      const osc = ctx.createOscillator();
-      osc.type = glitchShatter ? "square" : "sine";
-      osc.frequency.setValueAtTime(freq, now);
+      const scale = [
+        NOTE.D5,
+        NOTE.Fs5,
+        NOTE.A5,
+        NOTE.B5,
+        NOTE.D6,
+        NOTE.E6,
+        NOTE.Fs6,
+        NOTE.A6,
+      ];
+      const base = scale[Math.floor(Math.random() * scale.length)];
+      const detune = glitch > 0.15 ? (Math.random() - 0.5) * glitch * 95 : 0;
+      const dur = glitch > 0.3 ? 0.09 + (1 - glitch) * 0.45 : 0.75;
 
       const env = ctx.createGain();
       env.gain.setValueAtTime(0.0001, now);
-      env.gain.linearRampToValueAtTime(0.14 * remoteGain, now + 0.005);
-      env.gain.exponentialRampToValueAtTime(
-        0.0005,
-        now + (glitchShatter ? 0.09 : 0.32),
-      );
+      env.gain.linearRampToValueAtTime(0.24 * amp, now + 0.004);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
-      osc.connect(env);
-      env.connect(dest);
-      osc.start(now);
-      osc.stop(now + (glitchShatter ? 0.1 : 0.35));
-    } else if (faction === "fog") {
-      // Metallic wind-chime shimmer
-      const base = 520 + Math.random() * 340;
-      const ratios = glitchShatter ? [1, 2.76] : [1, 2.02, 2.756];
-      for (const ratio of ratios) {
-        const osc = ctx.createOscillator();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(base * ratio, now);
-        const env = ctx.createGain();
-        env.gain.setValueAtTime(0.0001, now);
-        env.gain.linearRampToValueAtTime(
-          (0.065 / ratios.length) * remoteGain,
-          now + 0.014,
-        );
-        env.gain.exponentialRampToValueAtTime(
-          0.0005,
-          now + (glitchShatter ? 0.14 : 0.72),
-        );
-        osc.connect(env);
-        env.connect(dest);
-        osc.start(now);
-        osc.stop(now + (glitchShatter ? 0.16 : 0.76));
-      }
-    } else {
-      // Warm harmonic sun glide climbing with rub speed
-      const speedNorm = clamp((options?.rubSpeed ?? 0.35), 0, 1.5);
-      const startFreq = 330 + speedNorm * 240;
-      const endFreq = startFreq * (1.28 + speedNorm * 0.25);
-
-      const osc = ctx.createOscillator();
-      osc.type = glitchShatter ? "sawtooth" : "triangle";
-      osc.frequency.setValueAtTime(startFreq, now);
-      osc.frequency.exponentialRampToValueAtTime(
-        endFreq,
-        now + (glitchShatter ? 0.08 : 0.24),
-      );
-
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0.0001, now);
-      env.gain.linearRampToValueAtTime(0.11 * remoteGain, now + 0.015);
-      env.gain.exponentialRampToValueAtTime(
-        0.0005,
-        now + (glitchShatter ? 0.11 : 0.36),
-      );
-
-      osc.connect(env);
-      env.connect(dest);
-      osc.start(now);
-      osc.stop(now + (glitchShatter ? 0.13 : 0.39));
-    }
-  }
-
-  /**
-   * Deep resonant Big Ben metallic bell strike for the 30-second battle verdict finale.
-   */
-  public playBigBenChime(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    // Big Ben's famous deep E2 (82.41 Hz) strike + Westminster metallic partials
-    const partials: Array<[number, number, number]> = [
-      [82.41, 0.34, 5.2], // Hum tone (E2)
-      [164.81, 0.38, 4.4], // Strike prime (E3)
-      [196.0, 0.2, 3.2], // Minor third partial (G3)
-      [246.94, 0.18, 2.8], // Fifth (B3)
-      [329.63, 0.22, 2.3], // Nominal octave (E4)
-      [493.88, 0.1, 1.6], // Upper metallic ring
-      [659.25, 0.06, 1.1], // Clapper brilliance
-    ];
-
-    const chimeGain = ctx.createGain();
-    chimeGain.gain.setValueAtTime(0.95, now);
-    chimeGain.connect(this.masterGain);
-    if (this.fogReverb) {
-      chimeGain.connect(this.fogReverb);
-    }
-
-    for (const [freq, amp, decay] of partials) {
       const osc = ctx.createOscillator();
       osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.setValueAtTime(base, now);
+      osc.detune.setValueAtTime(detune, now);
 
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0.0001, now);
-      env.gain.linearRampToValueAtTime(amp, now + 0.008);
-      env.gain.exponentialRampToValueAtTime(0.0004, now + decay);
+      const bell = ctx.createOscillator();
+      bell.type = "sine";
+      bell.frequency.setValueAtTime(base * 3.01, now);
+      const bellGain = ctx.createGain();
+      bellGain.gain.setValueAtTime(0.08 * amp, now);
+      bellGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.35);
 
       osc.connect(env);
-      env.connect(chimeGain);
+      bell.connect(bellGain);
+      bellGain.connect(env);
+      env.connect(dest);
       osc.start(now);
-      osc.stop(now + decay + 0.1);
+      bell.start(now);
+      osc.stop(now + dur + 0.04);
+      bell.stop(now + dur + 0.04);
+    } else if (faction === "fog") {
+      const chimes = [NOTE.A5, NOTE.B5, NOTE.D6, NOTE.E6];
+      const count = glitch > 0.35 ? 2 : 3;
+      for (let i = 0; i < count; i++) {
+        const t = now + i * (0.045 + Math.random() * 0.055) * (1 - glitch * 0.5);
+        const f =
+          chimes[Math.floor(Math.random() * chimes.length)] *
+          (1 + (Math.random() - 0.5) * glitch * 0.08);
+        const dur = 0.85 * (1 - glitch * 0.55);
+
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.linearRampToValueAtTime(0.11 * amp, t + 0.008);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+        const o1 = ctx.createOscillator();
+        o1.type = "sine";
+        o1.frequency.setValueAtTime(f, t);
+
+        const o2 = ctx.createOscillator();
+        o2.type = "sine";
+        o2.frequency.setValueAtTime(f * 2.756, t);
+        const o2g = ctx.createGain();
+        o2g.gain.setValueAtTime(0.28, t);
+
+        o1.connect(env);
+        o2.connect(o2g);
+        o2g.connect(env);
+        env.connect(dest);
+        o1.start(t);
+        o2.start(t);
+        o1.stop(t + dur + 0.04);
+        o2.stop(t + dur + 0.04);
+      }
+
+      if (isLocal && this.noiseBuf) {
+        const noise = ctx.createBufferSource();
+        noise.buffer = this.noiseBuf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(opts.fromBottomBreath ? 320 : 480, now);
+        bp.frequency.exponentialRampToValueAtTime(1150, now + 0.3);
+        bp.Q.value = 2.1;
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0.0001, now);
+        ng.gain.linearRampToValueAtTime(
+          (opts.fromBottomBreath ? 0.18 : 0.12) * amp,
+          now + 0.09,
+        );
+        ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+        noise.connect(bp);
+        bp.connect(ng);
+        ng.connect(dest);
+        noise.start(now);
+        noise.stop(now + 0.6);
+      }
+    } else if (faction === "sun") {
+      const friction = opts.sunFriction ?? 0;
+      const arp = [
+        NOTE.D4,
+        NOTE.Fs4,
+        NOTE.A4,
+        NOTE.Cs5,
+        NOTE.E5,
+        NOTE.Fs5,
+        NOTE.A5,
+      ];
+      const frictionShift = Math.min(2, Math.floor(friction * 2.5));
+      const startIdx = Math.min(
+        arp.length - 3,
+        frictionShift + Math.floor(Math.random() * 2),
+      );
+      const steps = glitch > 0.4 ? 2 : 4;
+      for (let i = 0; i < steps; i++) {
+        const t = now + i * 0.036;
+        const f0 = arp[(startIdx + i) % arp.length];
+        const f1 = f0 * (1 + 0.035 * (1 + glitch + friction * 0.6));
+        const dur = 0.55 * (1 - glitch * 0.5);
+
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.linearRampToValueAtTime(0.13 * amp, t + 0.02);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+        const osc = ctx.createOscillator();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(f0, t);
+        osc.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.7);
+
+        osc.connect(env);
+        env.connect(dest);
+        osc.start(t);
+        osc.stop(t + dur + 0.05);
+      }
     }
   }
 
@@ -754,5 +826,6 @@ export class WeatherAudioEngine {
       void this.ctx.close();
       this.ctx = null;
     }
+    this.ready = false;
   }
 }

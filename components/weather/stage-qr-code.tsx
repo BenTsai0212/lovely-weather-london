@@ -5,12 +5,12 @@ import QRCode from "qrcode";
 
 interface StageQrCodeProps {
   url: string;
-  size?: number;
+  visible: boolean;
 }
 
-export function StageQrCode({ url, size = 148 }: StageQrCodeProps) {
+export function StageQrCode({ url, visible }: StageQrCodeProps) {
   const { modulesCount, pathD } = useMemo(() => {
-    const qr = QRCode.create(url, { errorCorrectionLevel: "M" });
+    const qr = QRCode.create(url, { errorCorrectionLevel: "L" });
     const count = qr.modules.size;
     const data = qr.modules.data;
     const parts: string[] = [];
@@ -29,40 +29,46 @@ export function StageQrCode({ url, size = 148 }: StageQrCodeProps) {
     };
   }, [url]);
 
-  const quietZone = 2;
+  // 4-module quiet zone, warm cream-amber #ffebc0 background, deep black #070300 modules
+  const quietZone = 4;
   const viewBoxSize = modulesCount + quietZone * 2;
   const displayHost = url.replace(/^https?:\/\//, "");
 
   return (
-    <div className="flex flex-col items-end gap-1.5">
-      <div
-        className="border border-[#ffe29b]/80 bg-[#ffd275] p-1.5 shadow-[0_0_32px_rgba(255,184,68,0.36)]"
-        style={{ width: size + 12, height: size + 12 }}
-      >
+    <div
+      className={`fixed right-6 bottom-16 sm:right-9 sm:bottom-16 flex flex-col items-end gap-2 z-20 transition-all duration-350 ${
+        visible
+          ? "opacity-100 pointer-events-auto translate-y-0"
+          : "opacity-0 pointer-events-none translate-y-2.5"
+      }`}
+    >
+      <div className="rounded-sm bg-[#ffebc0] shadow-[0_0_40px_rgba(255,166,32,0.42)] ring-1 ring-[#ffb838]/60 overflow-hidden">
         <svg
-          width={size}
-          height={size}
+          width="168"
+          height="168"
           viewBox={`-${quietZone} -${quietZone} ${viewBoxSize} ${viewBoxSize}`}
           shapeRendering="crispEdges"
           role="img"
-          aria-label={`Scan to join London weather battle at ${url}`}
+          aria-label={`Scan to join London Weather at ${url}`}
         >
           <rect
             x={-quietZone}
             y={-quietZone}
             width={viewBoxSize}
             height={viewBoxSize}
-            fill="#ffd275"
+            fill="#ffebc0"
           />
-          <path d={pathD} fill="#060402" />
+          <path d={pathD} fill="#070300" />
         </svg>
       </div>
-      <p className="font-mono-label text-[10px] uppercase tracking-[0.16em] text-[#ffe19c] drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
-        SCAN TO CAST · STAGE SYNC
-      </p>
-      <p className="font-mono-label text-[9px] tracking-[0.06em] text-[#ffcf70]/70 drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
-        {displayHost}
-      </p>
+      <div className="text-right amber-subtle">
+        <div className="mono-bulletin text-[10px] uppercase tracking-[0.22em] text-[#ffe4ab]">
+          Scan to bend London&apos;s weather
+        </div>
+        <div className="mono-bulletin text-[9px] tracking-[0.12em] text-[#ffb849]/75 mt-0.5">
+          {displayHost}
+        </div>
+      </div>
     </div>
   );
 }

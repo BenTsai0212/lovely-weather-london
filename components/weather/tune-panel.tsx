@@ -1,149 +1,257 @@
 "use client";
 
-import { DEFAULT_TUNING } from "@/lib/weather/tuning";
-import type { WeatherShares, WeatherTuning } from "@/lib/weather/types";
+import {
+  DEFAULT_DEMO_TUNING,
+  TUNE_SPEC,
+  cloneTuning,
+  type DemoTuning,
+} from "@/lib/weather/tuning";
+
+export type TunePresetKey =
+  | "live"
+  | "rain-35"
+  | "rain-60"
+  | "rain-85"
+  | "fog-35"
+  | "fog-60"
+  | "fog-85"
+  | "sun-35"
+  | "sun-60"
+  | "sun-85"
+  | "tie"
+  | "actual";
 
 interface TunePanelProps {
-  tuning: WeatherTuning;
-  onChange: (next: WeatherTuning) => void;
-  overrideShares: WeatherShares | null;
-  onOverrideShares: (shares: WeatherShares | null) => void;
+  open: boolean;
+  tuning: DemoTuning;
+  activePreset: TunePresetKey;
+  stageSilentMelody: boolean;
+  onUpdateTuning: (next: DemoTuning) => void;
+  onSelectPreset: (preset: TunePresetKey) => void;
+  onSimulateShake: () => void;
+  onSimulateBlow: () => void;
+  onTestFoghorn: () => void;
+  onTestLightning: () => void;
   onTestBigBen: () => void;
+  onToggleStageSilent: () => void;
   onClose: () => void;
 }
 
-interface SliderDef {
-  key: keyof WeatherTuning;
-  label: string;
-  min: number;
-  max: number;
-  step: number;
-}
-
-const SLIDERS: SliderDef[] = [
-  { key: "transitionSpeed", label: "Transition Speed", min: 0.5, max: 8, step: 0.1 },
-  { key: "fadeFloor", label: "Fade Floor", min: 0.05, max: 0.3, step: 0.01 },
-  { key: "spawnThreshold", label: "Spawn Threshold", min: 0.1, max: 0.35, step: 0.01 },
-  { key: "contrastPower", label: "Contrast Exponent", min: 1.0, max: 3.5, step: 0.1 },
-  { key: "rainDensity", label: "Rain Density", min: 0.2, max: 2.0, step: 0.05 },
-  { key: "fogDensity", label: "Fog Density", min: 0.2, max: 2.0, step: 0.05 },
-  { key: "sunRadiance", label: "Sun Radiance", min: 0.2, max: 2.0, step: 0.05 },
-  { key: "riverWaveAmp", label: "Thames Wave Amp", min: 0.2, max: 2.5, step: 0.05 },
-  { key: "audioVolume", label: "Master Volume", min: 0.0, max: 1.0, step: 0.02 },
-];
-
-const SHARE_PRESETS: Array<{ label: string; shares: WeatherShares | null }> = [
-  { label: "LIVE", shares: null },
-  { label: "RAIN 85%", shares: { rain: 0.85, fog: 0.09, sun: 0.06 } },
-  { label: "FOG 85%", shares: { rain: 0.08, fog: 0.85, sun: 0.07 } },
-  { label: "SUN 85%", shares: { rain: 0.06, fog: 0.09, sun: 0.85 } },
-  { label: "TIED", shares: { rain: 0.34, fog: 0.33, sun: 0.33 } },
-];
-
 export function TunePanel({
+  open,
   tuning,
-  onChange,
-  overrideShares,
-  onOverrideShares,
+  activePreset,
+  stageSilentMelody,
+  onUpdateTuning,
+  onSelectPreset,
+  onSimulateShake,
+  onSimulateBlow,
+  onTestFoghorn,
+  onTestLightning,
   onTestBigBen,
+  onToggleStageSilent,
   onClose,
 }: TunePanelProps) {
+  const handleSliderChange = (
+    category: "visual" | "audio",
+    key: string,
+    val: number,
+  ) => {
+    const next = cloneTuning(tuning);
+    (next[category] as Record<string, number>)[key] = val;
+    onUpdateTuning(next);
+  };
+
   return (
     <aside
+      className={`tune-drawer ${open ? "open" : ""}`}
+      aria-label="Live Tuning"
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed right-5 top-16 z-40 w-72 max-h-[76dvh] overflow-y-auto border border-[#ffbe4f]/45 bg-[#090603]/92 p-4 text-[#ffcf70] backdrop-blur-sm sm:right-8"
     >
-      <div className="flex items-center justify-between border-b border-[#ffbe4f]/25 pb-2">
-        <span className="font-mono-label text-[10px] uppercase tracking-[0.2em] text-[#ffe19c]">
-          VISUAL &amp; AUDIO TUNING
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="font-mono-label text-[10px] uppercase tracking-[0.14em] text-[#ffcf70]/70 hover:text-[#ffe6ad]"
-        >
-          HIDE
+      <div className="flex items-center justify-between pb-3 mb-4 border-b border-[#ffb43b]/20">
+        <div>
+          <div className="text-[11px] uppercase tracking-[0.22em] text-[#ffb840]">
+            ?tune · Live Parameters
+          </div>
+          <div className="text-[11px] text-[#ffd790]/55 mt-0.5">
+            Visual, audio &amp; iPhone perturbation tests
+          </div>
+        </div>
+        <button type="button" onClick={onClose} className="ghost-btn">
+          Close
         </button>
       </div>
 
-      {/* Local preview override presets (does not write to DB) */}
-      <div className="mt-3">
-        <p className="font-mono-label text-[9px] uppercase tracking-[0.16em] text-[#ffcf70]/65 mb-1.5">
-          LOCAL PREVIEW OVERRIDE
-        </p>
-        <div className="flex flex-wrap gap-1">
-          {SHARE_PRESETS.map((preset) => {
-            const active =
-              (preset.shares === null && overrideShares === null) ||
-              (preset.shares !== null &&
-                overrideShares !== null &&
-                preset.shares.rain === overrideShares.rain &&
-                preset.shares.fog === overrideShares.fog);
-            return (
+      {/* Instant Room Mix Escalation Matrix */}
+      <div className="mb-4">
+        <div className="text-[10px] uppercase tracking-[0.2em] text-[#ffb840]/75 mb-2">
+          Test Intensity Escalation (35% → 60% → 85%)
+        </div>
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-3 gap-1">
+            {(["rain-35", "rain-60", "rain-85"] as const).map((p) => (
               <button
-                key={preset.label}
+                key={p}
                 type="button"
-                onClick={() => onOverrideShares(preset.shares)}
-                className={`border px-2 py-0.5 font-mono-label text-[9px] uppercase tracking-[0.12em] ${
-                  active
-                    ? "border-[#ffd27a] bg-[#ffb845]/25 text-[#ffe6ad]"
-                    : "border-[#ffbe4f]/30 text-[#ffcf70]/75 hover:border-[#ffbe4f]/60"
-                }`}
+                onClick={() => onSelectPreset(p)}
+                className={`ghost-btn text-[10px] px-1.5 ${activePreset === p ? "active" : ""}`}
               >
-                {preset.label}
+                Rain {p.split("-")[1]}%
               </button>
-            );
-          })}
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {(["fog-35", "fog-60", "fog-85"] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => onSelectPreset(p)}
+                className={`ghost-btn text-[10px] px-1.5 ${activePreset === p ? "active" : ""}`}
+              >
+                Fog {p.split("-")[1]}%
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {(["sun-35", "sun-60", "sun-85"] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => onSelectPreset(p)}
+                className={`ghost-btn text-[10px] px-1.5 ${activePreset === p ? "active" : ""}`}
+              >
+                Sun {p.split("-")[1]}%
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-1 pt-0.5">
+            <button
+              type="button"
+              onClick={() => onSelectPreset("tie")}
+              className={`ghost-btn text-[10px] ${activePreset === "tie" ? "active" : ""}`}
+            >
+              4 Seasons Tie
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectPreset("actual")}
+              className={`ghost-btn text-[10px] ${activePreset === "actual" ? "active" : ""}`}
+            >
+              0 Casts (Actual)
+            </button>
+          </div>
+          {activePreset !== "live" && (
+            <button
+              type="button"
+              onClick={() => onSelectPreset("live")}
+              className="ghost-btn active w-full text-[10px] mt-1"
+            >
+              Return to Live Supabase Room
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Tuning sliders */}
-      <div className="mt-3.5 space-y-2.5">
-        {SLIDERS.map((s) => (
-          <label key={s.key} className="block">
-            <div className="flex items-center justify-between font-mono-label text-[10px] tracking-[0.08em]">
-              <span className="text-[#ffcf70]/85">{s.label}</span>
-              <span className="tabular-nums text-[#ffe19c]">
-                {tuning[s.key].toFixed(2)}
-              </span>
+      {/* iPhone Perturbation & Audio Easter-Egg Simulators */}
+      <div className="mb-5 pt-2 border-t border-[#ffb43b]/15">
+        <div className="text-[10px] uppercase tracking-[0.2em] text-[#ffb840]/75 mb-2">
+          Simulate iPhone Gestures &amp; FX
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={onSimulateShake}
+            className="ghost-btn"
+          >
+            Simulate Shake
+          </button>
+          <button type="button" onClick={onSimulateBlow} className="ghost-btn">
+            Simulate Mic Blow
+          </button>
+          <button type="button" onClick={onTestFoghorn} className="ghost-btn">
+            Test Foghorn
+          </button>
+          <button type="button" onClick={onTestLightning} className="ghost-btn">
+            Test Lightning
+          </button>
+          <button
+            type="button"
+            onClick={onTestBigBen}
+            className="ghost-btn col-span-2"
+          >
+            Test Big Ben Verdict Chime
+          </button>
+          <button
+            type="button"
+            onClick={onToggleStageSilent}
+            className={`ghost-btn col-span-2 ${stageSilentMelody ? "active" : ""}`}
+          >
+            {stageSilentMelody
+              ? "Phone ?stage=1 Mode: On (Melody Muted)"
+              : "Phone ?stage=1 Mode: Off"}
+          </button>
+        </div>
+      </div>
+
+      {/* All 14 visual & audio sliders */}
+      <div className="space-y-4 text-xs">
+        {TUNE_SPEC.map((grp) => (
+          <div
+            key={grp.group}
+            className="space-y-2.5 pt-2 border-t border-[#ffb43b]/15"
+          >
+            <div className="text-[10px] uppercase tracking-[0.2em] text-[#ffb840]/80">
+              {grp.group}
             </div>
-            <input
-              type="range"
-              min={s.min}
-              max={s.max}
-              step={s.step}
-              value={tuning[s.key]}
-              onChange={(e) =>
-                onChange({
-                  ...tuning,
-                  [s.key]: Number(e.target.value),
-                })
-              }
-              className="mt-1 h-1 w-full cursor-pointer appearance-none bg-[#ffbe4f]/25 accent-[#ffd275]"
-            />
-          </label>
+            {grp.items.map((item) => {
+              const val = (
+                tuning[item.category] as Record<string, number>
+              )[item.key];
+              const decimals = item.step < 0.01 ? 4 : item.step < 1 ? 2 : 0;
+              return (
+                <div key={`${item.category}.${item.key}`} className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-[#ffe1a8]/80">
+                    <span>{item.label}</span>
+                    <span className="font-mono tabular-nums text-[#ffb942]">
+                      {Number(val).toFixed(decimals)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    className="amber-range"
+                    min={item.min}
+                    max={item.max}
+                    step={item.step}
+                    value={val}
+                    onChange={(e) =>
+                      handleSliderChange(
+                        item.category,
+                        item.key,
+                        parseFloat(e.target.value),
+                      )
+                    }
+                  />
+                </div>
+              );
+            })}
+          </div>
         ))}
       </div>
 
-      {/* Action helpers */}
-      <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#ffbe4f]/25 pt-3">
-        <button
-          type="button"
-          onClick={onTestBigBen}
-          className="border border-[#ffd27a]/65 bg-[#ffb845]/15 px-2.5 py-1 font-mono-label text-[9px] uppercase tracking-[0.14em] text-[#ffe6ad] hover:bg-[#ffb845]/25"
-        >
-          TEST BIG BEN
-        </button>
+      <div className="mt-6 pt-3 border-t border-[#ffb43b]/15 flex items-center justify-between">
         <button
           type="button"
           onClick={() => {
-            onChange(DEFAULT_TUNING);
-            onOverrideShares(null);
+            onUpdateTuning(cloneTuning(DEFAULT_DEMO_TUNING));
+            onSelectPreset("live");
           }}
-          className="border border-[#ffbe4f]/35 px-2.5 py-1 font-mono-label text-[9px] uppercase tracking-[0.14em] text-[#ffcf70]/75 hover:text-[#ffe19c]"
+          className="ghost-btn"
         >
-          RESET
+          Reset Defaults
         </button>
+        <span className="text-[10px] text-[#ffd790]/45">
+          Keys: 1/2/3 · Q · B · T · M
+        </span>
       </div>
     </aside>
   );
