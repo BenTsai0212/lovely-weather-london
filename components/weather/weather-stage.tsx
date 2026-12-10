@@ -20,7 +20,11 @@ import {
   type DemoTuning,
 } from "@/lib/weather/tuning";
 import { useRealLondonWeather } from "@/lib/weather/use-real-london-weather";
-import { useWeatherRoom } from "@/lib/weather/use-weather-room";
+import {
+  useWeatherRoom,
+  type BattleBroadcastStart,
+  type BattleBroadcastVerdict,
+} from "@/lib/weather/use-weather-room";
 import { useWeatherSensors } from "@/lib/weather/use-weather-sensors";
 import type {
   Faction,
@@ -29,10 +33,12 @@ import type {
 } from "@/lib/weather/types";
 
 const FALLBACK_ORIGIN = "https://lovely-weather-london.vercel.app";
+const DEFAULT_BATTLE_SEC = 60;
 
 interface VerdictState {
   headline: string;
   sub: string;
+  verdictNumber?: number;
 }
 
 function presetToShares(
@@ -53,10 +59,18 @@ function presetToShares(
   return out;
 }
 
+function formatCountdown(seconds: number): string {
+  const s = Math.max(0, Math.ceil(seconds));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 export function WeatherStage() {
   const [faction, setFactionState] = useState<Faction>("rain");
   const [gmtClock, setGmtClock] = useState<string>("--:-- GMT");
   const [screenMode, setScreenMode] = useState(false);
+  const [qrEnabled, setQrEnabled] = useState(true);
   const [isStageParam, setIsStageParam] = useState(false);
   const [stageSilentMelody, setStageSilentMelody] = useState(false);
   const [stageJoinUrl, setStageJoinUrl] = useState(
@@ -72,8 +86,15 @@ export function WeatherStage() {
   );
   const [activePreset, setActivePreset] = useState<TunePresetKey>("live");
 
-  // 30s Battle & Verdict state
+  // Customizable Battle Timer (default 60s, synced across all phones via Realtime Broadcast)
+  const [battleDurationInput, setBattleDurationInput] = useState<string>(
+    String(DEFAULT_BATTLE_SEC),
+  );
+  const [battleEndsAt, setBattleEndsAt] = useState<number | null>(null);
+  const [battleActiveDuration, setBattleActiveDuration] =
+    useState<number>(DEFAULT_BATTLE_SEC);
   const [battleRemaining, setBattleRemaining] = useState<number>(0);
+  const [battleHost, setBattleHost] = useState(false);
   const [verdict, setVerdict] = useState<VerdictState | null>(null);
   const [verdictVisible, setVerdictVisible] = useState(false);
 
@@ -93,12 +114,18 @@ export function WeatherStage() {
   const screenModeRef = useRef(screenMode);
   screenModeRef.current = screenMode;
 
-  const battleRemainingRef = useRef(battleRemaining);
-  battleRemainingRef.current = battleRemaining;
-  const battleTotalCastsRef = useRef(0);
+  const isStageParamRef = useRef(isStageParam);
+  isStageParamRef.current = isStageParam;
 
-  // Rolling 1.2s density timestamps for glitch shatter
+  const battleEndsAtRef = useRef<number | null>(battleEndsAt);
+  battleEndsAtRef.current = battleEndsAt;
+  const battleTotalCastsRef = useRef(0);
+  const battleResolvedRef = useRef(false);
+
+  // Rolling density timestamps (1.2s for glitch shatter, 2.5s for collective surge easter egg)
   const recentCastTimesRef = useRef<number[]>([]);
+  const surgeTimesRef = useRef<number[]>([]);
+  const lastSurgeAtRef = useRef<number>(0);
 
   // Pointer gesture tracking
   const pointerRef = useRef({
@@ -126,12 +153,14 @@ export function WeatherStage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const hasScreen = params.has("screen") && params.get("screen") !== "0";
-    const hasStage = !hasScreen && params.has("stage") && params.get("stage") !== "0";
+    const hasStage =
+      !hasScreen && params.has("stage") && params.get("stage") !== "0";
     const hasTune = params.has("tune") && params.get("tune") !== "0";
 
     setScreenMode(hasScreen);
     setIsStageParam(hasStage);
     setStageSilentMelody(hasStage);
+    setQrEnabled(!hasStage);
     setHasTuneParam(hasTune);
     setTuneOpen(hasTune);
     setStageJoinUrl(`${window.location.origin}/?stage=1`);
@@ -186,16 +215,89 @@ export function WeatherStage() {
   // Live Real London Weather via Supabase Edge Function (Open-Meteo)
   const { realWeather } = useRealLondonWeather();
 
-  // Remote Realtime cast handler (phones controlling the Master screen!)
+  // Collective surge easter egg when the room casts >= 10 times within 2.5s
+  const checkCollectiveSurge = useCallback((dominantFaction: Faction) => {
+    const now = Date.now();
+    const arr = surgeTimesRef.current;
+    arr.push(now);
+    const cutoff = now - 2500;
+    while (arr.length && arr[0] < cutoff) {
+      arr.shift();
+    }
+    if (arr.length >= 10 && now - lastSurgeAtRef.current > 8500) {
+      lastSurgeAtRef.current = now;
+      if (dominantFaction === "rain") {
+        sceneRef.current?.triggerLightning();
+        audioRef.current?.triggerDistantThunder();
+      } else if (dominantFaction === "fog") {
+        audioRef.current?.triggerFoghorn();
+      } else {
+        sceneRef.current?.triggerSunSurge();
+      }
+    }
+  }, []);
+
+  const hideBattleVerdict = useCallback(() => {
+    setVerdictVisible(false);
+    window.setTimeout(() => setVerdict(null), 450);
+  }, []);
+
+  // Broadcast callbacks when master triggers battle events for all phones
+  const handleBroadcastBattleStart = useCallback(
+    (payload: BattleBroadcastStart) => {
+      setVerdictVisible(false);
+      setVerdict(null);
+      setBattleHost(false);
+      battleTotalCastsRef.current = 0;
+      battleResolvedRef.current = false;
+      setBattleActiveDuration(payload.durationSec);
+      setBattleEndsAt(payload.endsAt);
+      setBattleRemaining(
+        Math.max(0, Math.ceil((payload.endsAt - Date.now()) / 1000)),
+      );
+    },
+    [],
+  );
+
+  const handleBroadcastBattleCancel = useCallback(() => {
+    setBattleEndsAt(null);
+    setBattleRemaining(0);
+    setBattleHost(false);
+    battleResolvedRef.current = false;
+  }, []);
+
+  const handleBroadcastBattleVerdict = useCallback(
+    (payload: BattleBroadcastVerdict) => {
+      setBattleEndsAt(null);
+      setBattleRemaining(0);
+      setBattleHost(false);
+      battleResolvedRef.current = true;
+      setVerdict({
+        headline: payload.headline,
+        sub: payload.sub,
+        verdictNumber: payload.verdictNumber,
+      });
+      requestAnimationFrame(() => setVerdictVisible(true));
+      sceneRef.current?.triggerBigBenPulse();
+      if (!isStageParamRef.current) {
+        audioRef.current?.triggerBigBenBell();
+      }
+    },
+    [],
+  );
+
+  // Remote Realtime cast handler (phones controlling the Master website!)
   const handleRemoteCast = useCallback(
     ({ faction: f, intensity }: { faction: Faction; intensity: number }) => {
-      // Any incoming phone cast immediately restores live Realtime mode if a ?tune preset was active
+      // Any incoming phone cast immediately resumes live Realtime mode
       setActivePreset("live");
 
       recentCastTimesRef.current.push(Date.now());
-      if (battleRemainingRef.current > 0) {
+      checkCollectiveSurge(f);
+      if (battleEndsAtRef.current !== null) {
         battleTotalCastsRef.current += 1;
       }
+
       const dims = sceneRef.current?.getDimensions() ?? {
         width: 1200,
         height: 800,
@@ -203,8 +305,8 @@ export function WeatherStage() {
       const rx = (0.14 + Math.random() * 0.72) * dims.width;
       const ry = (0.18 + Math.random() * 0.46) * dims.height;
 
-      // In Big Screen master mode, render incoming audience casts at full vividness!
-      const vividMaster = screenModeRef.current;
+      // On the Master website (not ?stage=1 phone), show incoming phone casts at full vividness!
+      const vividMaster = !isStageParamRef.current;
       sceneRef.current?.spawnCastVisual(f, rx, ry, intensity, vividMaster, {
         intensity: vividMaster ? Math.max(1.2, intensity) : intensity,
       });
@@ -219,13 +321,17 @@ export function WeatherStage() {
         );
       }
     },
-    [getRecentCastDensity],
+    [checkCollectiveSurge, getRecentCastDensity],
   );
 
-  // Live Supabase Room (Anonymous Auth + 60s casts + Realtime postgres_changes)
+  // Live Supabase Room (Anonymous Auth + Postgres + Realtime Changes/Presence/Broadcast + Verdicts)
   const room = useWeatherRoom({
     realWeather,
+    role: isStageParam ? "phone" : "stage",
     onRemoteCast: handleRemoteCast,
+    onBattleStart: handleBroadcastBattleStart,
+    onBattleCancel: handleBroadcastBattleCancel,
+    onBattleVerdict: handleBroadcastBattleVerdict,
   });
 
   // Compute effective target shares (live room vs ?tune local escalation preset)
@@ -264,11 +370,13 @@ export function WeatherStage() {
     [displayedDominant, realWeather.tempC, realWeather.condition],
   );
 
-  // Keep latest shares/realWeather in refs for 30s battle verdict
+  // Keep latest refs for battle verdict
   const latestSharesRef = useRef(effectiveShares);
   latestSharesRef.current = effectiveShares;
   const latestRealRef = useRef(realWeather);
   latestRealRef.current = realWeather;
+  const latestRoomRef = useRef(room);
+  latestRoomRef.current = room;
 
   // Local cast dispatch (0-latency visual + SFX + throttled Supabase DB write)
   const registerLocalCast = useCallback(
@@ -279,13 +387,13 @@ export function WeatherStage() {
       y: number | null = null,
       opts: SpawnCastOpts = {},
     ) => {
-      // Return to live room when user casts
       if (activePreset !== "live") {
         setActivePreset("live");
       }
 
       recentCastTimesRef.current.push(Date.now());
-      if (battleRemainingRef.current > 0) {
+      checkCollectiveSurge(f);
+      if (battleEndsAtRef.current !== null) {
         battleTotalCastsRef.current += 1;
       }
 
@@ -320,10 +428,16 @@ export function WeatherStage() {
         setFirstCastDone(true);
       }
     },
-    [activePreset, firstCastDone, getRecentCastDensity, room],
+    [
+      activePreset,
+      checkCollectiveSurge,
+      firstCastDone,
+      getRecentCastDensity,
+      room,
+    ],
   );
 
-  // Continuous hold-for-Fog loop (matches reference prototype lines 2448-2455)
+  // Continuous hold-for-Fog loop
   useEffect(() => {
     const id = window.setInterval(() => {
       const p = pointerRef.current;
@@ -346,59 +460,142 @@ export function WeatherStage() {
     return () => window.clearInterval(id);
   }, [registerLocalCast]);
 
-  // 30-second Battle countdown & Big Ben Verdict
-  const showBattleVerdict = useCallback(() => {
-    const shares = latestSharesRef.current;
-    const real = latestRealRef.current;
-    const sorted: Array<[string, number, string]> = [
-      ["Rain", shares.rain, "Bucketing down."],
-      ["Fog", shares.fog, "Pea-souper."],
-      ["Sun", shares.sun, "Scorchio."],
-    ];
-    sorted.sort((a, b) => b[1] - a[1]);
+  // Resolve Battle Verdict on Master (records to Postgres `verdicts` + broadcasts to all phones!)
+  const resolveMasterBattleVerdict = useCallback(
+    async (durationSec: number) => {
+      if (battleResolvedRef.current) return;
+      battleResolvedRef.current = true;
 
-    const isTie = sorted[0][1] - sorted[1][1] < 0.08;
-    const winPct = Math.round(sorted[0][1] * 100);
-    const castsInBattle = Math.max(battleTotalCastsRef.current, room.totalCasts);
+      const shares = latestSharesRef.current;
+      const real = latestRealRef.current;
+      const curRoom = latestRoomRef.current;
 
-    setVerdict({
-      headline: isTie ? "Four seasons. Typical." : sorted[0][2],
-      sub: isTie
-        ? `Dead heat · ${castsInBattle} casts in 30s · Actual London remains ${real.tempC}°C and ${real.condition.toLowerCase()}.`
-        : `${winPct}% ${sorted[0][0]} · ${castsInBattle} casts in 30s · Actual London remains ${real.tempC}°C and ${real.condition.toLowerCase()}.`,
-    });
-    requestAnimationFrame(() => setVerdictVisible(true));
-    audioRef.current?.triggerBigBenBell();
-  }, [room.totalCasts]);
+      const sorted: Array<[Faction, string, number, string]> = [
+        ["rain", "Rain", shares.rain, "Bucketing down."],
+        ["fog", "Fog", shares.fog, "Pea-souper."],
+        ["sun", "Sun", shares.sun, "Scorchio."],
+      ];
+      sorted.sort((a, b) => b[2] - a[2]);
 
-  const hideBattleVerdict = useCallback(() => {
-    setVerdictVisible(false);
-    window.setTimeout(() => setVerdict(null), 450);
-  }, []);
+      const isTie = sorted[0][2] - sorted[1][2] < 0.08;
+      const winner: "rain" | "fog" | "sun" | "tied" = isTie
+        ? "tied"
+        : sorted[0][0];
+      const winPct = Math.round(sorted[0][2] * 100);
+      const rP = Math.round(shares.rain * 100);
+      const fP = Math.round(shares.fog * 100);
+      const sP = Math.max(0, 100 - rP - fP);
+      const castsInBattle = Math.max(
+        battleTotalCastsRef.current,
+        curRoom.totalCasts,
+      );
+
+      const headline = isTie ? "Four seasons. Typical." : sorted[0][3];
+      const baseSub = isTie
+        ? `Dead heat · ${castsInBattle} casts in ${durationSec}s · Actual London: ${real.tempC}°C, ${real.condition.toLowerCase()}.`
+        : `${winPct}% ${sorted[0][1]} · ${castsInBattle} casts in ${durationSec}s · Actual London: ${real.tempC}°C, ${real.condition.toLowerCase()}.`;
+
+      // Strike Big Ben immediately on master
+      audioRef.current?.triggerBigBenBell();
+      sceneRef.current?.triggerBigBenPulse();
+
+      setVerdict({ headline, sub: baseSub });
+      requestAnimationFrame(() => setVerdictVisible(true));
+
+      const verdictNum = await curRoom.recordVerdict({
+        winner,
+        rainPct: rP,
+        fogPct: fP,
+        sunPct: sP,
+        totalCasts: castsInBattle,
+        durationSec,
+        actualTempC: real.tempC,
+        actualCondition: real.condition,
+      });
+
+      const enrichedSub =
+        verdictNum > 0
+          ? `${baseSub} · London overruled #${verdictNum}.`
+          : baseSub;
+
+      setVerdict({ headline, sub: enrichedSub, verdictNumber: verdictNum });
+
+      // Broadcast synchronized verdict to every connected phone in the room
+      curRoom.broadcastBattleVerdict({
+        headline,
+        sub: enrichedSub,
+        winner,
+        totalCasts: castsInBattle,
+        durationSec,
+        verdictNumber: verdictNum,
+      });
+    },
+    [],
+  );
+
+  // Parsed custom duration (clamped 5..600s, defaults to 60s)
+  const parseCustomDuration = useCallback((): number => {
+    const n = parseInt(battleDurationInput, 10);
+    if (Number.isNaN(n)) return DEFAULT_BATTLE_SEC;
+    return Math.max(5, Math.min(600, n));
+  }, [battleDurationInput]);
 
   const toggleBattle = useCallback(() => {
     unlockAudioOnGesture();
     hideBattleVerdict();
-    if (battleRemainingRef.current > 0) {
-      setBattleRemaining(0);
-    } else {
-      battleTotalCastsRef.current = 0;
-      setBattleRemaining(30);
-    }
-  }, [unlockAudioOnGesture, hideBattleVerdict]);
 
+    if (battleEndsAtRef.current !== null) {
+      setBattleEndsAt(null);
+      setBattleRemaining(0);
+      setBattleHost(false);
+      battleResolvedRef.current = false;
+      room.broadcastBattleCancel();
+      return;
+    }
+
+    const durationSec = parseCustomDuration();
+    setBattleDurationInput(String(durationSec));
+    const startedAt = Date.now();
+    const endsAt = startedAt + durationSec * 1000;
+
+    setActivePreset("live");
+    battleTotalCastsRef.current = 0;
+    battleResolvedRef.current = false;
+    setBattleActiveDuration(durationSec);
+    setBattleEndsAt(endsAt);
+    setBattleRemaining(durationSec);
+    setBattleHost(true);
+
+    room.broadcastBattleStart({ endsAt, durationSec, startedAt });
+  }, [unlockAudioOnGesture, hideBattleVerdict, parseCustomDuration, room]);
+
+  // Synchronized countdown ticker (runs on both Master & all Phones)
   useEffect(() => {
-    if (battleRemaining <= 0) return;
-    const timer = window.setTimeout(() => {
-      if (battleRemaining <= 1) {
-        setBattleRemaining(0);
-        showBattleVerdict();
-      } else {
-        setBattleRemaining((prev) => Math.max(0, prev - 1));
+    if (battleEndsAt === null) return;
+
+    const tick = () => {
+      const remMs = battleEndsAt - Date.now();
+      const remSec = Math.max(0, Math.ceil(remMs / 1000));
+      setBattleRemaining(remSec);
+
+      if (remMs <= 0) {
+        setBattleEndsAt(null);
+        if (battleHost) {
+          setBattleHost(false);
+          void resolveMasterBattleVerdict(battleActiveDuration);
+        }
       }
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [battleRemaining, showBattleVerdict]);
+    };
+
+    tick();
+    const id = window.setInterval(tick, 200);
+    return () => window.clearInterval(id);
+  }, [
+    battleEndsAt,
+    battleHost,
+    battleActiveDuration,
+    resolveMasterBattleVerdict,
+  ]);
 
   // iPhone Sensors (Shake for Rain, <350Hz Mic Blow for Fog)
   const handleShakeRain = useCallback(
@@ -497,15 +694,9 @@ export function WeatherStage() {
         await sensors.toggleMicSensor();
       }
     }
-  }, [
-    unlockAudioOnGesture,
-    faction,
-    sensors,
-    simulateShake,
-    simulateBlow,
-  ]);
+  }, [unlockAudioOnGesture, faction, sensors, simulateShake, simulateBlow]);
 
-  // Canvas pointer handlers (1:1 from reference prototype lines 2833-2875)
+  // Canvas pointer handlers
   const handleCanvasPointerDown = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
       unlockAudioOnGesture();
@@ -578,7 +769,6 @@ export function WeatherStage() {
     sceneRef.current?.setPointerState(false, 0, 0, factionRef.current);
   }, []);
 
-  // Frame tick -> update audio weather FX cleanly
   const handleFrameTick = useCallback(() => {
     audioRef.current?.updateWeatherFx();
   }, []);
@@ -641,12 +831,15 @@ export function WeatherStage() {
       : "Sound"
     : "Muted";
 
+  const presencePart = `${room.onlineCount} online`;
   const realtimeText =
     activePreset !== "live"
       ? `Preview · ${activePreset}`
       : usingActualFallback
-        ? "Supabase Realtime · Mirroring London"
-        : `Supabase Realtime · ${room.totalCasts} ${room.totalCasts === 1 ? "cast" : "casts"}/min`;
+        ? `Supabase Realtime · ${presencePart} · Mirroring London`
+        : `Supabase Realtime · ${presencePart} · ${room.totalCasts} ${room.totalCasts === 1 ? "cast" : "casts"}/min`;
+
+  const battleRunning = battleEndsAt !== null && battleRemaining > 0;
 
   return (
     <>
@@ -699,58 +892,122 @@ export function WeatherStage() {
           </div>
 
           {/* Minimal Utility Bar */}
-          <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={toggleSound}
-              className={`ghost-btn ${soundEnabled ? "active" : ""}`}
-              title="Toggle sound (M)"
-            >
-              {soundLabel}
-            </button>
+          <div className="pointer-events-auto flex flex-col items-end gap-2 shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={toggleSound}
+                className={`ghost-btn ${soundEnabled ? "active" : ""}`}
+                title="Toggle sound (M)"
+              >
+                {soundLabel}
+              </button>
 
-            {!isStageParam && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScreenMode((prev) => {
-                      const next = !prev;
-                      if (next) setActivePreset("live");
-                      return next;
-                    });
-                  }}
-                  className={`ghost-btn ${screenMode ? "active" : ""}`}
-                  title="Toggle Big Screen + QR (Q)"
-                >
-                  {screenMode ? "Exit Stage" : "Stage · QR"}
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleBattle}
-                  className={`ghost-btn ${battleRemaining > 0 ? "active" : ""}`}
-                  title="30-second battle (B)"
-                >
-                  {battleRemaining > 0 ? `${battleRemaining}s` : "30s"}
-                </button>
-                {hasTuneParam && (
+              {!isStageParam && (
+                <>
+                  {/* Editable battle seconds pill + Start/Stop Battle trigger */}
+                  <div className="flex items-center rounded-full border border-[#ffb848]/20 backdrop-blur-sm overflow-hidden">
+                    {!battleRunning && (
+                      <label className="flex items-center pl-2.5 pr-1 text-[10px] mono-bulletin text-[#ffd68c]/75">
+                        <input
+                          type="number"
+                          min={5}
+                          max={600}
+                          value={battleDurationInput}
+                          onChange={(e) =>
+                            setBattleDurationInput(e.target.value)
+                          }
+                          onBlur={() =>
+                            setBattleDurationInput(
+                              String(parseCustomDuration()),
+                            )
+                          }
+                          onPointerDown={(e) => e.stopPropagation()}
+                          aria-label="Battle duration in seconds"
+                          className="w-8 bg-transparent text-right text-[10px] text-[#ffebc0] outline-none tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                        />
+                        <span className="ml-0.5 opacity-70">s</span>
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      onClick={toggleBattle}
+                      className={`border-0 rounded-none px-2.5 py-1 text-[10px] uppercase tracking-[0.12em] cursor-pointer transition-colors ${
+                        battleRunning
+                          ? "bg-[#ff9818]/25 text-[#fff4d4]"
+                          : "text-[#ffd68c]/75 hover:text-[#fff2cc]"
+                      }`}
+                      title="Start or stop synced room battle (B)"
+                    >
+                      {battleRunning ? "Stop" : "Battle"}
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setTuneOpen((prev) => !prev)}
-                    className={`ghost-btn ${tuneOpen ? "active" : ""}`}
-                    title="Tuning drawer (T)"
+                    onClick={() => {
+                      setScreenMode((prev) => {
+                        const next = !prev;
+                        if (next) {
+                          setActivePreset("live");
+                          setQrEnabled(true);
+                        }
+                        return next;
+                      });
+                    }}
+                    className={`ghost-btn ${screenMode ? "active" : ""}`}
+                    title="Toggle clean Big Screen mode (Q)"
                   >
-                    Tune
+                    {screenMode ? "Exit Stage" : "Stage"}
                   </button>
-                )}
-              </>
+
+                  {!screenMode && (
+                    <button
+                      type="button"
+                      onClick={() => setQrEnabled((prev) => !prev)}
+                      className={`ghost-btn hidden md:inline-block ${qrEnabled ? "active" : ""}`}
+                      title="Show or hide QR code"
+                    >
+                      QR
+                    </button>
+                  )}
+
+                  {hasTuneParam && (
+                    <button
+                      type="button"
+                      onClick={() => setTuneOpen((prev) => !prev)}
+                      className={`ghost-btn ${tuneOpen ? "active" : ""}`}
+                      title="Tuning drawer (T)"
+                    >
+                      Tune
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Synchronized Battle Countdown (appears on Master AND every Phone!) */}
+            {battleRunning && (
+              <div className="pointer-events-none text-right amber-subtle">
+                <div
+                  className={`mono-bulletin tabular-nums leading-none tracking-[-0.02em] ${
+                    screenMode ? "text-5xl sm:text-6xl" : "text-3xl sm:text-5xl"
+                  } ${
+                    battleRemaining <= 5
+                      ? "text-[#fff4cc] animate-pulse"
+                      : "text-[#ffebc0]"
+                  }`}
+                >
+                  {formatCountdown(battleRemaining)}
+                </div>
+              </div>
             )}
           </div>
         </div>
 
-        {/* Center Stage: Minimal Touch Whisper OR 30s Battle Verdict */}
+        {/* Center Stage: Minimal Touch Whisper OR Synchronized Battle Verdict */}
         <div className="self-center text-center pointer-events-none my-auto px-4">
-          {!screenMode && !verdict && (
+          {!screenMode && !verdict && !battleRunning && (
             <div
               className={`transition-opacity duration-700 ${
                 firstCastDone ? "opacity-0" : "opacity-100"
@@ -771,7 +1028,7 @@ export function WeatherStage() {
               }`}
             >
               <div className="mono-bulletin text-[10px] uppercase tracking-[0.32em] text-[#ffb638]/85 amber-subtle">
-                The Room Has Spoken · 30s Weather Verdict
+                The Room Has Spoken · {battleActiveDuration}s Weather Verdict
               </div>
               <div className="serif-narration mt-1.5 text-4xl sm:text-6xl text-[#fff0c9] amber-glow">
                 {verdict.headline}
@@ -792,11 +1049,15 @@ export function WeatherStage() {
           )}
         </div>
 
-        {/* Bottom Row: Mobile Faction Controls + Big Screen QR Anchor + Meta Footer */}
+        {/* Bottom Row: Mobile Faction Controls + Default Desktop QR Anchor + Meta Footer */}
         <div className="flex flex-col items-center gap-2.5 w-full relative">
-          <StageQrCode url={stageJoinUrl} visible={screenMode} />
+          <StageQrCode
+            url={stageJoinUrl}
+            visible={screenMode}
+            desktopDefault={!isStageParam && qrEnabled}
+          />
 
-          {/* Audience Mobile Faction Selector + Optional iPhone Sensor Trigger */}
+          {/* Audience Mobile Faction Selector + Minimal Sensor Pill */}
           {!screenMode && (
             <div className="pointer-events-auto flex flex-col items-center gap-2">
               <div className="flex items-center justify-center gap-3 sm:gap-8">
@@ -892,7 +1153,8 @@ export function WeatherStage() {
           {screenMode && (
             <div className="pointer-events-none flex items-center justify-center gap-6 mono-bulletin text-xs uppercase tracking-[0.22em] text-[#ffebc0]/88 amber-subtle">
               <span>
-                Rain <span className="tabular-nums text-[#ffd275]">{rPct}%</span>
+                Rain{" "}
+                <span className="tabular-nums text-[#ffd275]">{rPct}%</span>
               </span>
               <span className="text-[#ffaa2b]/35">·</span>
               <span>
