@@ -1,7 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BattleVerdictOverlay,
+  type BattleVerdictSnapshot,
+} from "@/components/weather/battle-verdict";
 import { LondonCanvas } from "@/components/weather/london-canvas";
+import { StageQrCode } from "@/components/weather/stage-qr-code";
 import { WeatherAudioEngine } from "@/lib/weather/audio-engine";
 import { formatGmtClock, getWeatherCopy } from "@/lib/weather/copy";
 import { DEFAULT_TUNING } from "@/lib/weather/tuning";
@@ -15,12 +20,25 @@ const FACTION_META: Record<Faction, { label: string; gesture: string }> = {
   sun: { label: "Sun", gesture: "Rub to blaze" },
 };
 
+const BATTLE_DURATION_SEC = 30;
+const FALLBACK_ORIGIN = "https://lovely-weather-london.vercel.app";
+
 export function WeatherStage() {
   const [selectedFaction, setSelectedFaction] = useState<Faction>("rain");
   const [gmtClock, setGmtClock] = useState<string>("--:-- GMT");
+  const [isScreenMode, setIsScreenMode] = useState(false);
   const [isStageMode, setIsStageMode] = useState(false);
+  const [stageJoinUrl, setStageJoinUrl] = useState(
+    `${FALLBACK_ORIGIN}/?stage=1`,
+  );
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+
+  // 30-second stage battle state (/?screen mode)
+  const [battleSecondsLeft, setBattleSecondsLeft] = useState<number | null>(
+    null,
+  );
+  const [verdict, setVerdict] = useState<BattleVerdictSnapshot | null>(null);
 
   const burstsRef = useRef<CastBurst[]>([]);
   const rainTiltRef = useRef<number>(0);
@@ -37,11 +55,16 @@ export function WeatherStage() {
   const rubDistRef = useRef(0);
   const fogHoldIntervalRef = useRef<number | null>(null);
 
-  // Detect ?stage=1 query param & instantiate Web Audio engine
+  // Detect ?screen & ?stage=1 query params + instantiate Web Audio engine
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const stageParam = params.get("stage") === "1";
+    const screenParam =
+      params.has("screen") && params.get("screen") !== "0";
+    const stageParam = !screenParam && params.get("stage") === "1";
+
+    setIsScreenMode(screenParam);
     setIsStageMode(stageParam);
+    setStageJoinUrl(`${window.location.origin}/?stage=1`);
 
     const engine = new WeatherAudioEngine({
       stageMode: stageParam,
@@ -115,10 +138,68 @@ export function WeatherStage() {
     onRemoteCast: handleRemoteCast,
   });
 
+  // Always keep latest room state in ref for zero-stale battle verdict capture
+  const latestRoomRef = useRef(room);
+  latestRoomRef.current = room;
+  const latestClockRef = useRef(gmtClock);
+  latestClockRef.current = gmtClock;
+
   const copy = useMemo(
     () => getWeatherCopy(room.dominant, realWeather.faction),
     [room.dominant, realWeather.faction],
   );
+
+  // Start / reset 30-second stage battle
+  const startBattle = useCallback(() => {
+    ensureAudioUnlocked();
+    setVerdict(null);
+    setBattleSecondsLeft(BATTLE_DURATION_SEC);
+  }, [ensureAudioUnlocked]);
+
+  const cancelBattle = useCallback(() => {
+    setBattleSecondsLeft(null);
+  }, []);
+
+  // Countdown tick + Big Ben finale chime & clockface flash at 0
+  useEffect(() => {
+    if (battleSecondsLeft === null) return;
+
+    if (battleSecondsLeft <= 0) {
+      setBattleSecondsLeft(null);
+      bigBenFlashRef.current = 1.0;
+      audioRef.current?.playBigBenChime();
+
+      const snap = latestRoomRef.current;
+      setVerdict({
+        dominant: snap.dominant,
+        shares: { ...snap.shares },
+        totalCasts: snap.totalCasts,
+        activeCasters: snap.activeCasters,
+        gmtClock: latestClockRef.current,
+      });
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setBattleSecondsLeft((prev) => (prev === null ? null : prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [battleSecondsLeft]);
+
+  // Spacebar shortcut on /?screen to start/restart 30s battle effortlessly on stage
+  useEffect(() => {
+    if (!isScreenMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Space" && !e.repeat) {
+        e.preventDefault();
+        if (battleSecondsLeft === null) {
+          startBattle();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isScreenMode, battleSecondsLeft, startBattle]);
 
   const handleFrameShares = useCallback((shares: WeatherShares) => {
     const now = performance.now();
@@ -182,6 +263,9 @@ export function WeatherStage() {
     (e: React.PointerEvent<HTMLDivElement>) => {
       ensureAudioUnlocked();
 
+      // Big screen mode only unlocks audio on tap — never casts over audience votes
+      if (isScreenMode) return;
+
       const target = e.target as HTMLElement;
       if (target.closest("button") || target.closest("input")) return;
 
@@ -220,12 +304,18 @@ export function WeatherStage() {
         triggerLocalCast("sun", normX, normY, 1, { rubSpeed: 0.25 });
       }
     },
-    [ensureAudioUnlocked, selectedFaction, triggerLocalCast, clearFogHold],
+    [
+      ensureAudioUnlocked,
+      isScreenMode,
+      selectedFaction,
+      triggerLocalCast,
+      clearFogHold,
+    ],
   );
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!pointerDownRef.current) return;
+      if (isScreenMode || !pointerDownRef.current) return;
 
       const rect = e.currentTarget.getBoundingClientRect();
       const normX = (e.clientX - rect.left) / Math.max(1, rect.width);
@@ -249,7 +339,7 @@ export function WeatherStage() {
         }
       }
     },
-    [selectedFaction, triggerLocalCast],
+    [isScreenMode, selectedFaction, triggerLocalCast],
   );
 
   const handlePointerEnd = useCallback(() => {
@@ -286,32 +376,78 @@ export function WeatherStage() {
         onFrameShares={handleFrameShares}
       />
 
-      {/* Top-right minimal monochrome audio status toggle */}
-      <div className="fixed right-5 top-5 z-20 flex items-center gap-2 sm:right-8 sm:top-7">
-        <button
-          type="button"
-          onClick={toggleMute}
-          className="border border-[#ffbe4f]/30 bg-black/35 px-2.5 py-1 font-mono-label text-[10px] uppercase tracking-[0.16em] text-[#ffcf70]/80 transition-colors hover:border-[#ffd27a] hover:text-[#ffe6ad]"
-        >
-          {isStageMode
-            ? isMuted
-              ? "STAGE MUTED"
-              : "STAGE SYNC · QUIET"
-            : !audioUnlocked
-              ? "SOUND · TAP"
-              : isMuted
-                ? "SOUND · OFF"
-                : "SOUND · ON"}
-        </button>
+      {/* Top-right minimal monochrome controls (audio + 30s battle on /?screen) */}
+      <div className="fixed right-5 top-5 z-20 flex flex-col items-end gap-2 sm:right-8 sm:top-7">
+        <div className="flex items-center gap-2">
+          {isScreenMode && battleSecondsLeft === null && (
+            <button
+              type="button"
+              onClick={startBattle}
+              className="border border-[#ffd27a] bg-[#ffb845]/20 px-3 py-1 font-mono-label text-[10px] uppercase tracking-[0.18em] text-[#ffe6ad] shadow-[0_0_18px_rgba(255,180,55,0.28)] transition-colors hover:bg-[#ffb845]/30"
+            >
+              START 30S BATTLE
+            </button>
+          )}
+          {isScreenMode && battleSecondsLeft !== null && (
+            <button
+              type="button"
+              onClick={cancelBattle}
+              className="border border-[#ffbe4f]/40 bg-black/45 px-2.5 py-1 font-mono-label text-[10px] uppercase tracking-[0.16em] text-[#ffcf70]/80 hover:border-[#ffd27a]"
+            >
+              CANCEL
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleMute}
+            className="border border-[#ffbe4f]/30 bg-black/35 px-2.5 py-1 font-mono-label text-[10px] uppercase tracking-[0.16em] text-[#ffcf70]/80 transition-colors hover:border-[#ffd27a] hover:text-[#ffe6ad]"
+          >
+            {isStageMode
+              ? isMuted
+                ? "STAGE MUTED"
+                : "STAGE SYNC · QUIET"
+              : !audioUnlocked
+                ? "SOUND · TAP"
+                : isMuted
+                  ? "SOUND · OFF"
+                  : "SOUND · ON"}
+          </button>
+        </div>
+
+        {/* Live 30-second countdown readout on big screen */}
+        {isScreenMode && battleSecondsLeft !== null && (
+          <div className="pointer-events-none mt-1 text-right">
+            <p className="font-mono-label text-[10px] uppercase tracking-[0.22em] text-[#ffb845]">
+              30-SECOND WEATHER BATTLE
+            </p>
+            <p
+              className={`font-mono-label text-5xl font-medium tabular-nums leading-none tracking-[-0.02em] drop-shadow-[0_2px_20px_rgba(0,0,0,0.95)] sm:text-6xl ${
+                battleSecondsLeft <= 5
+                  ? "text-[#fff0c2] animate-pulse"
+                  : "text-[#ffe19c]"
+              }`}
+            >
+              00:{String(battleSecondsLeft).padStart(2, "0")}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Top-left 3-tier British deadpan typography floating directly over sky */}
-      <header className="pointer-events-none fixed left-5 right-28 top-5 z-10 max-w-xl sm:left-8 sm:top-7">
+      <header
+        className={`pointer-events-none fixed left-5 top-5 z-10 sm:left-8 sm:top-7 ${
+          isScreenMode ? "right-56 max-w-2xl" : "right-28 max-w-xl"
+        }`}
+      >
         <p className="font-mono-label text-[10px] tracking-[0.2em] uppercase text-[#ffcf70]/80 drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)] sm:text-[11px]">
           LOVELY WEATHER WE&apos;RE HAVING · {copy.alert}
         </p>
 
-        <h1 className="font-editorial italic font-normal text-3xl leading-[1.06] tracking-[-0.01em] text-[#ffe19c] drop-shadow-[0_2px_14px_rgba(0,0,0,0.92)] mt-1.5 sm:text-5xl">
+        <h1
+          className={`font-editorial italic font-normal leading-[1.06] tracking-[-0.01em] text-[#ffe19c] drop-shadow-[0_2px_14px_rgba(0,0,0,0.92)] mt-1.5 ${
+            isScreenMode ? "text-4xl sm:text-6xl" : "text-3xl sm:text-5xl"
+          }`}
+        >
           &ldquo;{copy.headline}&rdquo;
         </h1>
 
@@ -323,37 +459,62 @@ export function WeatherStage() {
         </blockquote>
       </header>
 
-      {/* Bottom faction selector & comparison bar (cardless monochrome) */}
+      {/* Big Screen bottom-right high-contrast amber QR code */}
+      {isScreenMode && (
+        <aside className="fixed bottom-14 right-5 z-20 sm:bottom-16 sm:right-8">
+          <StageQrCode url={stageJoinUrl} size={148} />
+        </aside>
+      )}
+
+      {/* Bottom controls & comparison bar (cardless monochrome) */}
       <footer className="fixed inset-x-0 bottom-0 z-10 flex flex-col gap-3 px-5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-8 sm:pb-6">
-        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
-          {(["rain", "fog", "sun"] as const).map((faction) => {
-            const active = selectedFaction === faction;
-            return (
-              <button
-                key={faction}
-                type="button"
-                onClick={() => {
-                  ensureAudioUnlocked();
-                  clearFogHold();
-                  setSelectedFaction(faction);
-                }}
-                className={`group flex items-baseline gap-2 border px-3.5 py-1.5 font-mono-label text-[11px] uppercase tracking-[0.16em] transition-all duration-200 ${
-                  active
-                    ? "border-[#ffd27a] bg-[#ffb845]/20 text-[#ffe6ad] shadow-[0_0_18px_rgba(255,180,55,0.28)]"
-                    : "border-[#ffbe4f]/30 bg-black/35 text-[#ffcf70]/75 hover:border-[#ffbe4f]/65 hover:text-[#ffe19c]"
-                }`}
-              >
-                <span>{FACTION_META[faction].label}</span>
-                <span className="text-[10px] text-[#ffb845]/85 tabular-nums">
-                  {pct[faction]}%
-                </span>
-              </button>
-            );
-          })}
-          <span className="pointer-events-none font-mono-label text-[10px] uppercase tracking-[0.14em] text-[#ffcf70]/60 ml-1">
-            · {FACTION_META[selectedFaction].gesture}
-          </span>
-        </div>
+        {isScreenMode ? (
+          /* Big screen mode: clean live share readout, no touch buttons */
+          <div className="pointer-events-none flex items-center gap-5 font-mono-label text-xs uppercase tracking-[0.18em] text-[#ffe19c]/90 drop-shadow-[0_1px_8px_rgba(0,0,0,0.95)]">
+            <span>
+              Rain <strong className="tabular-nums text-[#ffe9b4]">{pct.rain}%</strong>
+            </span>
+            <span className="text-[#ffbe4f]/45">·</span>
+            <span>
+              Fog <strong className="tabular-nums text-[#ffe9b4]">{pct.fog}%</strong>
+            </span>
+            <span className="text-[#ffbe4f]/45">·</span>
+            <span>
+              Sun <strong className="tabular-nums text-[#ffe9b4]">{pct.sun}%</strong>
+            </span>
+          </div>
+        ) : (
+          /* Mobile / interactive mode: monochrome faction selector */
+          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+            {(["rain", "fog", "sun"] as const).map((faction) => {
+              const active = selectedFaction === faction;
+              return (
+                <button
+                  key={faction}
+                  type="button"
+                  onClick={() => {
+                    ensureAudioUnlocked();
+                    clearFogHold();
+                    setSelectedFaction(faction);
+                  }}
+                  className={`group flex items-baseline gap-2 border px-3.5 py-1.5 font-mono-label text-[11px] uppercase tracking-[0.16em] transition-all duration-200 ${
+                    active
+                      ? "border-[#ffd27a] bg-[#ffb845]/20 text-[#ffe6ad] shadow-[0_0_18px_rgba(255,180,55,0.28)]"
+                      : "border-[#ffbe4f]/30 bg-black/35 text-[#ffcf70]/75 hover:border-[#ffbe4f]/65 hover:text-[#ffe19c]"
+                  }`}
+                >
+                  <span>{FACTION_META[faction].label}</span>
+                  <span className="text-[10px] text-[#ffb845]/85 tabular-nums">
+                    {pct[faction]}%
+                  </span>
+                </button>
+              );
+            })}
+            <span className="pointer-events-none font-mono-label text-[10px] uppercase tracking-[0.14em] text-[#ffcf70]/60 ml-1">
+              · {FACTION_META[selectedFaction].gesture}
+            </span>
+          </div>
+        )}
 
         <div className="pointer-events-none flex flex-col gap-1 border-t border-[#ffbe4f]/20 pt-2.5 text-[11px] text-[#ffcf70]/85 drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)] sm:flex-row sm:items-center sm:justify-between">
           <p className="font-mono-label tracking-[0.04em]">
@@ -380,6 +541,16 @@ export function WeatherStage() {
           </p>
         </div>
       </footer>
+
+      {/* 30-second battle Shipping Forecast verdict overlay */}
+      {isScreenMode && verdict && (
+        <BattleVerdictOverlay
+          verdict={verdict}
+          realWeather={realWeather}
+          onRunAgain={startBattle}
+          onDismiss={() => setVerdict(null)}
+        />
+      )}
     </main>
   );
 }
