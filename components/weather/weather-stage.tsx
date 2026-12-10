@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LondonCanvas } from "@/components/weather/london-canvas";
+import { WeatherAudioEngine } from "@/lib/weather/audio-engine";
 import { formatGmtClock, getWeatherCopy } from "@/lib/weather/copy";
 import { DEFAULT_TUNING } from "@/lib/weather/tuning";
 import { useWeatherRoom } from "@/lib/weather/use-weather-room";
-import type { CastBurst, Faction } from "@/lib/weather/types";
+import type { CastBurst, Faction, WeatherShares } from "@/lib/weather/types";
 
 const FACTION_META: Record<Faction, { label: string; gesture: string }> = {
   rain: { label: "Rain", gesture: "Tap to pour" },
@@ -16,19 +17,45 @@ const FACTION_META: Record<Faction, { label: string; gesture: string }> = {
 export function WeatherStage() {
   const [selectedFaction, setSelectedFaction] = useState<Faction>("rain");
   const [gmtClock, setGmtClock] = useState<string>("--:-- GMT");
+  const [isStageMode, setIsStageMode] = useState(false);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
 
   const burstsRef = useRef<CastBurst[]>([]);
   const rainTiltRef = useRef<number>(0);
   const edgePulseRef = useRef<number>(0);
   const bigBenFlashRef = useRef<number>(0);
   const foghornPulseRef = useRef<number>(0);
+  const audioRef = useRef<WeatherAudioEngine | null>(null);
+  const lastAudioUpdateRef = useRef(0);
 
   // Pointer gesture state (fog hold timer & sun rub accumulator)
   const pointerDownRef = useRef(false);
   const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
-  const lastRubClientRef = useRef<{ x: number; y: number } | null>(null);
+  const lastRubRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const rubDistRef = useRef(0);
   const fogHoldIntervalRef = useRef<number | null>(null);
+
+  // Detect ?stage=1 query param & instantiate Web Audio engine
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const stageParam = params.get("stage") === "1";
+    setIsStageMode(stageParam);
+
+    const engine = new WeatherAudioEngine({
+      stageMode: stageParam,
+      onFoghorn: () => {
+        foghornPulseRef.current = 1.0;
+      },
+    });
+    engine.setVolume(DEFAULT_TUNING.audioVolume);
+    audioRef.current = engine;
+
+    return () => {
+      engine.dispose();
+      audioRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const updateClock = () => setGmtClock(formatGmtClock(new Date()));
@@ -36,6 +63,24 @@ export function WeatherStage() {
     const timer = window.setInterval(updateClock, 15_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const ensureAudioUnlocked = useCallback(() => {
+    const engine = audioRef.current;
+    if (!engine) return;
+    engine.unlock();
+    if (!audioUnlocked) {
+      setAudioUnlocked(true);
+    }
+  }, [audioUnlocked]);
+
+  const toggleMute = useCallback(() => {
+    ensureAudioUnlocked();
+    setIsMuted((prev) => {
+      const next = !prev;
+      audioRef.current?.setMuted(next);
+      return next;
+    });
+  }, [ensureAudioUnlocked]);
 
   const handleRemoteCast = useCallback(
     ({ faction, intensity }: { faction: Faction; intensity: number }) => {
@@ -56,6 +101,8 @@ export function WeatherStage() {
         createdAt: performance.now(),
         isRemote: true,
       });
+
+      audioRef.current?.playCastSfx(faction, { isRemote: true });
     },
     [],
   );
@@ -69,8 +116,25 @@ export function WeatherStage() {
     [room.dominant],
   );
 
+  const handleFrameShares = useCallback((shares: WeatherShares) => {
+    const now = performance.now();
+    if (now - lastAudioUpdateRef.current < 65) return;
+    lastAudioUpdateRef.current = now;
+    audioRef.current?.updateShares(shares);
+  }, []);
+
+  const handleLightningFlash = useCallback(() => {
+    audioRef.current?.playThunder();
+  }, []);
+
   const triggerLocalCast = useCallback(
-    (faction: Faction, normX: number, normY: number, intensity = 1, tilt?: number) => {
+    (
+      faction: Faction,
+      normX: number,
+      normY: number,
+      intensity = 1,
+      opts?: { tilt?: number; rubSpeed?: number },
+    ) => {
       burstsRef.current.push({
         id: `local-${Date.now()}-${Math.random()}`,
         faction,
@@ -78,7 +142,7 @@ export function WeatherStage() {
         y: normY,
         intensity,
         createdAt: performance.now(),
-        tilt,
+        tilt: opts?.tilt,
       });
 
       if (faction === "rain") {
@@ -88,6 +152,11 @@ export function WeatherStage() {
       } else {
         edgePulseRef.current = Math.min(1, edgePulseRef.current + 0.5);
       }
+
+      audioRef.current?.playCastSfx(faction, {
+        isRemote: false,
+        rubSpeed: opts?.rubSpeed,
+      });
 
       room.enqueueCast(faction, intensity);
     },
@@ -107,6 +176,8 @@ export function WeatherStage() {
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      ensureAudioUnlocked();
+
       const target = e.target as HTMLElement;
       if (target.closest("button") || target.closest("input")) return;
 
@@ -116,32 +187,36 @@ export function WeatherStage() {
 
       pointerDownRef.current = true;
       pointerPosRef.current = { x: normX, y: normY };
-      lastRubClientRef.current = { x: e.clientX, y: e.clientY };
+      lastRubRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        time: performance.now(),
+      };
       rubDistRef.current = 0;
 
       if (selectedFaction === "rain") {
-        // Quick directional gust bias based on horizontal touch side
         const subtleTilt = (normX - 0.5) * 0.45;
         rainTiltRef.current = subtleTilt;
-        triggerLocalCast("rain", normX, normY, 1, subtleTilt);
+        triggerLocalCast("rain", normX, normY, 1, { tilt: subtleTilt });
       } else if (selectedFaction === "fog") {
-        // Immediate opening gust + mist plume, then continuous rising plumes while held
         rainTiltRef.current = (Math.random() - 0.5) * 0.5;
         triggerLocalCast("fog", normX, Math.max(normY, 0.58), 1);
         clearFogHold();
         fogHoldIntervalRef.current = window.setInterval(() => {
           if (!pointerDownRef.current) return;
           const pos = pointerPosRef.current;
-          const jitterX = Math.max(0.06, Math.min(0.94, pos.x + (Math.random() - 0.5) * 0.1));
+          const jitterX = Math.max(
+            0.06,
+            Math.min(0.94, pos.x + (Math.random() - 0.5) * 0.1),
+          );
           const baseY = Math.max(pos.y, 0.65);
           triggerLocalCast("fog", jitterX, baseY, 1);
         }, 320);
       } else {
-        // Sun: initial warm spark on touch, then continuous flares while rubbing
-        triggerLocalCast("sun", normX, normY, 1);
+        triggerLocalCast("sun", normX, normY, 1, { rubSpeed: 0.25 });
       }
     },
-    [selectedFaction, triggerLocalCast, clearFogHold],
+    [ensureAudioUnlocked, selectedFaction, triggerLocalCast, clearFogHold],
   );
 
   const handlePointerMove = useCallback(
@@ -153,16 +228,20 @@ export function WeatherStage() {
       const normY = (e.clientY - rect.top) / Math.max(1, rect.height);
       pointerPosRef.current = { x: normX, y: normY };
 
-      if (selectedFaction === "sun" && lastRubClientRef.current) {
-        const dx = e.clientX - lastRubClientRef.current.x;
-        const dy = e.clientY - lastRubClientRef.current.y;
+      if (selectedFaction === "sun" && lastRubRef.current) {
+        const now = performance.now();
+        const dx = e.clientX - lastRubRef.current.x;
+        const dy = e.clientY - lastRubRef.current.y;
+        const dt = Math.max(8, now - lastRubRef.current.time);
         const dist = Math.hypot(dx, dy);
-        lastRubClientRef.current = { x: e.clientX, y: e.clientY };
+        lastRubRef.current = { x: e.clientX, y: e.clientY, time: now };
         rubDistRef.current += dist;
 
         if (rubDistRef.current >= 68) {
+          const pxPerMs = dist / dt;
+          const rubSpeed = Math.min(1.5, pxPerMs * 0.85);
           rubDistRef.current = 0;
-          triggerLocalCast("sun", normX, normY, 1);
+          triggerLocalCast("sun", normX, normY, 1, { rubSpeed });
         }
       }
     },
@@ -171,7 +250,7 @@ export function WeatherStage() {
 
   const handlePointerEnd = useCallback(() => {
     pointerDownRef.current = false;
-    lastRubClientRef.current = null;
+    lastRubRef.current = null;
     rubDistRef.current = 0;
     clearFogHold();
   }, [clearFogHold]);
@@ -199,10 +278,31 @@ export function WeatherStage() {
         edgePulseRef={edgePulseRef}
         bigBenFlashRef={bigBenFlashRef}
         foghornPulseRef={foghornPulseRef}
+        onLightningFlash={handleLightningFlash}
+        onFrameShares={handleFrameShares}
       />
 
+      {/* Top-right minimal monochrome audio status toggle */}
+      <div className="fixed right-5 top-5 z-20 flex items-center gap-2 sm:right-8 sm:top-7">
+        <button
+          type="button"
+          onClick={toggleMute}
+          className="border border-[#ffbe4f]/30 bg-black/35 px-2.5 py-1 font-mono-label text-[10px] uppercase tracking-[0.16em] text-[#ffcf70]/80 transition-colors hover:border-[#ffd27a] hover:text-[#ffe6ad]"
+        >
+          {isStageMode
+            ? isMuted
+              ? "STAGE MUTED"
+              : "STAGE SYNC · QUIET"
+            : !audioUnlocked
+              ? "SOUND · TAP"
+              : isMuted
+                ? "SOUND · OFF"
+                : "SOUND · ON"}
+        </button>
+      </div>
+
       {/* Top-left 3-tier British deadpan typography floating directly over sky */}
-      <header className="pointer-events-none fixed left-5 right-5 top-5 z-10 max-w-xl sm:left-8 sm:top-7">
+      <header className="pointer-events-none fixed left-5 right-28 top-5 z-10 max-w-xl sm:left-8 sm:top-7">
         <p className="font-mono-label text-[10px] tracking-[0.2em] uppercase text-[#ffcf70]/80 drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)] sm:text-[11px]">
           LOVELY WEATHER WE&apos;RE HAVING · {copy.alert}
         </p>
@@ -229,6 +329,7 @@ export function WeatherStage() {
                 key={faction}
                 type="button"
                 onClick={() => {
+                  ensureAudioUnlocked();
                   clearFogHold();
                   setSelectedFaction(faction);
                 }}
