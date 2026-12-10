@@ -1,21 +1,21 @@
 import type { Faction, WeatherDominant, WeatherShares } from "./types";
 
 export interface WeatherCopyBundle {
-  alert: string;
-  headline: string;
-  shippingForecast: string;
+  advisory: string;
+  narration: string;
+  forecast: string;
   roomSlang: string;
 }
 
-const FACTION_ALERTS: Record<WeatherDominant, string> = {
+const ADVISORY: Record<WeatherDominant, string> = {
   rain: "MET OFFICE UNOFFICIAL · UMBRELLA INVERSION LIKELY",
-  fog: "VISIBILITY PURELY THEORETICAL",
-  sun: "PUB GARDENS AT CAPACITY",
-  tied: "BRING A BROLLY ANYWAY",
+  fog: "MET OFFICE UNOFFICIAL · VISIBILITY PURELY THEORETICAL",
+  sun: "MET OFFICE UNOFFICIAL · PUB GARDENS AT CAPACITY",
+  tied: "MET OFFICE UNOFFICIAL · BRING A BROLLY ANYWAY",
   idle: "NO ACTIVE CASTS · DEFAULTING TO REAL LONDON",
 };
 
-const FACTION_HEADLINES: Record<WeatherDominant, string> = {
+const NARRATION: Record<WeatherDominant, string> = {
   rain: "Lovely weather for ducks.",
   fog: "Bit grey, innit.",
   sun: "Don't get used to it.",
@@ -23,18 +23,19 @@ const FACTION_HEADLINES: Record<WeatherDominant, string> = {
   idle: "Nobody's voting. So London wins.",
 };
 
-const SHIPPING_FORECASTS: Record<Faction | "tied", string> = {
+const FORECAST: Record<Exclude<WeatherDominant, "idle">, string> = {
   rain: "Thames, Westminster, Southwark. Rain at times, becoming personal. Visibility: why bother. Umbrella inversion likely near Waterloo.",
   fog: "Thames, Westminster, Southwark. Fog patches, thickening. Visibility very poor. The Shard is currently a rumour.",
   sun: "Thames, Westminster, Bankside. Suspiciously bright, hazy sodium glare. Visibility good. Immediate sunburn and Tube complaints expected.",
   tied: "Thames, Westminster, Greenwich. Variable, deeply indecisive. Sunglasses and a raincoat strongly advised simultaneously.",
 };
 
-const ROOM_SLANG: Record<Faction | "tied", string> = {
+const ROOM_SLANG: Record<WeatherDominant, string> = {
   rain: "Bucketing down!",
   fog: "Pea-souper!",
   sun: "Scorchio!",
   tied: "Bit of everything!",
+  idle: "Actual London (uncontested)",
 };
 
 export function resolveDominantWeather(
@@ -42,35 +43,34 @@ export function resolveDominantWeather(
   totalCasts: number,
 ): WeatherDominant {
   if (totalCasts === 0) return "idle";
-  const entries: Array<[Faction, number]> = [
+  const sorted: Array<[Faction, number]> = [
     ["rain", shares.rain],
     ["fog", shares.fog],
     ["sun", shares.sun],
   ];
-  entries.sort((a, b) => b[1] - a[1]);
-  const [topFaction, topVal] = entries[0];
-  const [, secondVal] = entries[1];
+  sorted.sort((a, b) => b[1] - a[1]);
 
-  if (topVal - secondVal < 0.08 || topVal < 0.39) {
+  if (sorted[0][1] - sorted[1][1] < 0.085) {
     return "tied";
   }
-  return topFaction;
+  return sorted[0][0];
 }
 
 export function getWeatherCopy(
   dominant: WeatherDominant,
-  fallbackFaction: Faction = "rain",
+  actualTempC = 7,
+  actualDesc = "Spitting",
 ): WeatherCopyBundle {
-  const forecastKey: Faction | "tied" =
-    dominant === "idle" ? fallbackFaction : dominant;
-  const slangKey: Faction | "tied" =
-    dominant === "idle" ? fallbackFaction : dominant;
+  const forecast =
+    dominant === "idle"
+      ? `Thames, Westminster, Southwark. Room silent; reality reasserting itself at ${actualTempC}°C and ${actualDesc.toLowerCase()}. Cast anything to bend London.`
+      : FORECAST[dominant];
 
   return {
-    alert: FACTION_ALERTS[dominant],
-    headline: FACTION_HEADLINES[dominant],
-    shippingForecast: SHIPPING_FORECASTS[forecastKey],
-    roomSlang: ROOM_SLANG[slangKey],
+    advisory: ADVISORY[dominant],
+    narration: NARRATION[dominant],
+    forecast,
+    roomSlang: ROOM_SLANG[dominant],
   };
 }
 
