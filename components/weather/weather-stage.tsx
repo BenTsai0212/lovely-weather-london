@@ -724,11 +724,11 @@ export function WeatherStage() {
           height: window.innerHeight,
         };
         const nearBottom = e.clientY > dims.height * 0.68;
-        registerLocalCast("fog", 1.1, e.clientX, e.clientY, {
+        registerLocalCast("fog", 1.15, e.clientX, e.clientY, {
           fromBottomBreath: nearBottom,
         });
       } else if (f === "sun") {
-        registerLocalCast("sun", 0.9, e.clientX, e.clientY);
+        registerLocalCast("sun", 1.15, e.clientX, e.clientY);
       }
     },
     [unlockAudioOnGesture, registerLocalCast],
@@ -1005,16 +1005,21 @@ export function WeatherStage() {
           </div>
         </div>
 
-        {/* Center Stage: Minimal Touch Whisper OR Synchronized Battle Verdict */}
+        {/* Center Stage: Self-Explanatory Tap Cue OR Synchronized Battle Verdict */}
         <div className="self-center text-center pointer-events-none my-auto px-4">
-          {!screenMode && !verdict && !battleRunning && (
+          {!screenMode && !verdict && (
             <div
-              className={`transition-opacity duration-700 ${
+              className={`transition-opacity duration-700 flex flex-col items-center gap-1.5 ${
                 firstCastDone ? "opacity-0" : "opacity-100"
               }`}
             >
-              <div className="mono-bulletin text-[10px] uppercase tracking-[0.32em] text-[#ffd484]/62 amber-subtle">
-                Touch the sky
+              <div className="serif-narration text-xl sm:text-2xl text-[#ffedc2]/90 amber-glow">
+                {isStageParam
+                  ? "Tap the sky to control the big screen"
+                  : "Tap the sky to change London's weather"}
+              </div>
+              <div className="mono-bulletin text-[10px] uppercase tracking-[0.22em] text-[#ffd484]/75 amber-subtle">
+                Pick Rain, Fog, or Sun below · Tap repeatedly
               </div>
             </div>
           )}
@@ -1075,8 +1080,8 @@ export function WeatherStage() {
                       {rPct}%
                     </span>
                   </div>
-                  <div className="text-[9px] tracking-[0.18em] uppercase opacity-50 mt-0.5">
-                    Tap
+                  <div className="text-[9px] tracking-[0.16em] uppercase opacity-60 mt-0.5">
+                    Tap · Shake
                   </div>
                 </button>
                 <span className="text-[#ffaa2b]/25 text-xs">·</span>
@@ -1094,8 +1099,8 @@ export function WeatherStage() {
                       {fPct}%
                     </span>
                   </div>
-                  <div className="text-[9px] tracking-[0.18em] uppercase opacity-50 mt-0.5">
-                    Hold
+                  <div className="text-[9px] tracking-[0.16em] uppercase opacity-60 mt-0.5">
+                    Tap / Hold · Blow
                   </div>
                 </button>
                 <span className="text-[#ffaa2b]/25 text-xs">·</span>
@@ -1113,39 +1118,49 @@ export function WeatherStage() {
                       {sPct}%
                     </span>
                   </div>
-                  <div className="text-[9px] tracking-[0.18em] uppercase opacity-50 mt-0.5">
-                    Rub
+                  <div className="text-[9px] tracking-[0.16em] uppercase opacity-60 mt-0.5">
+                    Tap / Rub
                   </div>
                 </button>
               </div>
 
-              {/* Minimal Contextual Sensor Pill */}
-              {(faction === "rain" || faction === "fog") && (
-                <button
-                  type="button"
-                  onClick={() => void handleSensorButtonClick()}
-                  className={`ghost-btn text-[9px] py-0.5 px-3 ${
-                    (faction === "rain" && sensors.motionStatus === "active") ||
-                    (faction === "fog" && sensors.micStatus === "active")
-                      ? "active"
-                      : ""
-                  }`}
-                >
+              {/* Dynamic one-line action cue + optional sensor toggle */}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <span className="mono-bulletin text-[10px] uppercase tracking-[0.16em] text-[#ffd484]/68 amber-subtle">
                   {faction === "rain"
-                    ? sensors.motionStatus === "active"
-                      ? "Shake · Live"
-                      : sensors.motionStatus === "denied"
-                        ? "Shake Off"
-                        : "Shake"
-                    : sensors.micStatus === "calibrating"
-                      ? "Calibrating…"
-                      : sensors.micStatus === "active"
-                        ? "Blow · Live"
-                        : sensors.micStatus === "denied"
-                          ? "Mic Off"
-                          : "Blow"}
-                </button>
-              )}
+                    ? "Tap sky for Rain"
+                    : faction === "fog"
+                      ? "Tap or hold sky for Fog"
+                      : "Tap or rub sky for Sun"}
+                </span>
+                {(faction === "rain" || faction === "fog") && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSensorButtonClick()}
+                    className={`ghost-btn text-[9px] py-0.5 px-3 ${
+                      (faction === "rain" &&
+                        sensors.motionStatus === "active") ||
+                      (faction === "fog" && sensors.micStatus === "active")
+                        ? "active"
+                        : ""
+                    }`}
+                  >
+                    {faction === "rain"
+                      ? sensors.motionStatus === "active"
+                        ? "Shake · Live"
+                        : sensors.motionStatus === "denied"
+                          ? "Shake Off"
+                          : "Or Shake"
+                      : sensors.micStatus === "calibrating"
+                        ? "Calibrating…"
+                        : sensors.micStatus === "active"
+                          ? "Blow · Live"
+                          : sensors.micStatus === "denied"
+                            ? "Mic Off"
+                            : "Or Blow"}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
