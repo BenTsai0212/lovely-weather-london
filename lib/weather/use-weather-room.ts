@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { RealtimeChannel } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import { normalizeShares, resolveDominantWeather } from "@/lib/weather/copy";
 import type {
@@ -19,6 +20,32 @@ export interface CastRecord {
   optimistic?: boolean;
 }
 
+export interface BattleBroadcastStart {
+  endsAt: number;
+  durationSec: number;
+  startedAt: number;
+}
+
+export interface BattleBroadcastVerdict {
+  headline: string;
+  sub: string;
+  winner: "rain" | "fog" | "sun" | "tied";
+  totalCasts: number;
+  durationSec: number;
+  verdictNumber?: number;
+}
+
+export interface RecordVerdictInput {
+  winner: "rain" | "fog" | "sun" | "tied";
+  rainPct: number;
+  fogPct: number;
+  sunPct: number;
+  totalCasts: number;
+  durationSec: number;
+  actualTempC: number;
+  actualCondition: string;
+}
+
 const WINDOW_MS = 60_000;
 const FLUSH_INTERVAL_MS = 400; // Max 2.5 DB writes/sec per user
 
@@ -32,7 +59,11 @@ const FALLBACK_REAL_LONDON: RealLondonWeather = {
 
 interface UseWeatherRoomOptions {
   realWeather?: RealLondonWeather | null;
+  role?: "stage" | "phone";
   onRemoteCast?: (cast: { faction: Faction; intensity: number }) => void;
+  onBattleStart?: (payload: BattleBroadcastStart) => void;
+  onBattleCancel?: () => void;
+  onBattleVerdict?: (payload: BattleBroadcastVerdict) => void;
 }
 
 export interface WeatherRoomState {
@@ -40,11 +71,17 @@ export interface WeatherRoomState {
   dominant: WeatherDominant;
   totalCasts: number;
   activeCasters: number;
+  onlineCount: number;
+  verdictCount: number;
   isFallbackToReal: boolean;
   realtimeConnected: boolean;
   authStatus: "connecting" | "ready" | "disabled" | "error";
   userId: string | null;
   enqueueCast: (faction: Faction, intensityDelta?: number) => void;
+  broadcastBattleStart: (payload: BattleBroadcastStart) => void;
+  broadcastBattleCancel: () => void;
+  broadcastBattleVerdict: (payload: BattleBroadcastVerdict) => void;
+  recordVerdict: (input: RecordVerdictInput) => Promise<number>;
 }
 
 function isFaction(v: unknown): v is Faction {
@@ -53,12 +90,21 @@ function isFaction(v: unknown): v is Faction {
 
 export function useWeatherRoom({
   realWeather,
+  role = "stage",
   onRemoteCast,
+  onBattleStart,
+  onBattleCancel,
+  onBattleVerdict,
 }: UseWeatherRoomOptions = {}): WeatherRoomState {
   const supabaseRef = useRef<ReturnType<typeof createClient> | null>(null);
   if (!supabaseRef.current) {
     supabaseRef.current = createClient();
   }
+
+  const channelRef = useRef<RealtimeChannel | null>(null);
+  const presenceKeyRef = useRef<string>(
+    `londoner-${Math.random().toString(36).slice(2, 10)}`,
+  );
 
   const [casts, setCasts] = useState<CastRecord[]>([]);
   const [userId, setUserId] = useState<string | null>(null);
@@ -66,10 +112,25 @@ export function useWeatherRoom({
     "connecting" | "ready" | "disabled" | "error"
   >("connecting");
   const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [onlineCount, setOnlineCount] = useState(1);
+  const [verdictCount, setVerdictCount] = useState(0);
 
   const userIdRef = useRef<string | null>(null);
-  const onRemoteCastRef = useRef(onRemoteCast);
-  onRemoteCastRef.current = onRemoteCast;
+  const roleRef = useRef(role);
+  roleRef.current = role;
+
+  const callbacksRef = useRef({
+    onRemoteCast,
+    onBattleStart,
+    onBattleCancel,
+    onBattleVerdict,
+  });
+  callbacksRef.current = {
+    onRemoteCast,
+    onBattleStart,
+    onBattleCancel,
+    onBattleVerdict,
+  };
 
   // Pending batched intensity per faction for throttled DB inserts
   const pendingBatchRef = useRef<Record<Faction, number>>({
@@ -92,6 +153,9 @@ export function useWeatherRoom({
             userIdRef.current = sessionData.session.user.id;
             setUserId(sessionData.session.user.id);
             setAuthStatus("ready");
+            if (sessionData.session.access_token) {
+              supabase.realtime.setAuth(sessionData.session.access_token);
+            }
           }
           return;
         }
@@ -113,6 +177,9 @@ export function useWeatherRoom({
           userIdRef.current = data.user.id;
           setUserId(data.user.id);
           setAuthStatus("ready");
+          if (data.session?.access_token) {
+            supabase.realtime.setAuth(data.session.access_token);
+          }
         }
       } catch {
         if (!cancelled) setAuthStatus("error");
@@ -141,7 +208,7 @@ export function useWeatherRoom({
     };
   }, []);
 
-  // 2. Initial 60s window fetch + Realtime postgres_changes INSERT subscription
+  // 2. Initial 60s window fetch + verdicts count + Multiplexed Realtime (Postgres Changes + Presence + Broadcast)
   useEffect(() => {
     let cancelled = false;
     const supabase = supabaseRef.current!;
@@ -170,7 +237,6 @@ export function useWeatherRoom({
       }
 
       setCasts((prev) => {
-        // Keep any unsynced optimistic records from the last few seconds
         const now = Date.now();
         const existingIds = new Set(parsed.map((p) => p.id));
         const keptOptimistic = prev.filter(
@@ -183,10 +249,25 @@ export function useWeatherRoom({
       });
     };
 
-    fetchRecentCasts();
+    const fetchVerdictCount = async () => {
+      const { count } = await supabase
+        .from("verdicts")
+        .select("id", { count: "exact", head: true });
+      if (!cancelled && typeof count === "number") {
+        setVerdictCount(count);
+      }
+    };
+
+    void fetchRecentCasts();
+    void fetchVerdictCount();
 
     const channel = supabase
-      .channel("london-weather-casts")
+      .channel("london-weather-casts", {
+        config: {
+          broadcast: { self: false },
+          presence: { key: presenceKeyRef.current },
+        },
+      })
       .on(
         "postgres_changes",
         {
@@ -220,7 +301,6 @@ export function useWeatherRoom({
           setCasts((prev) => {
             if (prev.some((c) => c.id === record.id)) return prev;
             if (isOwn) {
-              // Replace oldest matching optimistic cast from this user & faction
               const optIdx = prev.findIndex(
                 (c) => c.optimistic && c.faction === record.faction,
               );
@@ -234,24 +314,67 @@ export function useWeatherRoom({
           });
 
           if (!isOwn) {
-            onRemoteCastRef.current?.({
+            callbacksRef.current.onRemoteCast?.({
               faction: record.faction,
               intensity: record.intensity,
             });
           }
         },
       )
+      .on("presence", { event: "sync" }, () => {
+        if (cancelled) return;
+        const state = channel.presenceState();
+        const count = Math.max(1, Object.keys(state).length);
+        setOnlineCount(count);
+      })
+      .on("broadcast", { event: "battle_start" }, ({ payload }) => {
+        if (cancelled || !payload) return;
+        const p = payload as Partial<BattleBroadcastStart>;
+        if (typeof p.endsAt === "number" && typeof p.durationSec === "number") {
+          callbacksRef.current.onBattleStart?.({
+            endsAt: p.endsAt,
+            durationSec: p.durationSec,
+            startedAt: p.startedAt ?? Date.now(),
+          });
+        }
+      })
+      .on("broadcast", { event: "battle_cancel" }, () => {
+        if (cancelled) return;
+        callbacksRef.current.onBattleCancel?.();
+      })
+      .on("broadcast", { event: "battle_verdict" }, ({ payload }) => {
+        if (cancelled || !payload) return;
+        const p = payload as Partial<BattleBroadcastVerdict>;
+        if (typeof p.headline === "string" && typeof p.sub === "string") {
+          if (typeof p.verdictNumber === "number") {
+            setVerdictCount(p.verdictNumber);
+          }
+          callbacksRef.current.onBattleVerdict?.({
+            headline: p.headline,
+            sub: p.sub,
+            winner: p.winner ?? "tied",
+            totalCasts: p.totalCasts ?? 0,
+            durationSec: p.durationSec ?? 60,
+            verdictNumber: p.verdictNumber,
+          });
+        }
+      })
       .subscribe((status) => {
         if (!cancelled) {
           const isSub = status === "SUBSCRIBED";
           setRealtimeConnected(isSub);
           if (isSub) {
             void fetchRecentCasts();
+            void channel.track({
+              role: roleRef.current,
+              joined_at: new Date().toISOString(),
+            });
           }
         }
       });
 
-    // Periodic 1s prune of casts older than 60s + 6s fallback reconcile if socket ever stalls
+    channelRef.current = channel;
+
     let tickCount = 0;
     const pruneTimer = window.setInterval(() => {
       tickCount++;
@@ -268,7 +391,8 @@ export function useWeatherRoom({
     return () => {
       cancelled = true;
       window.clearInterval(pruneTimer);
-      supabase.removeChannel(channel);
+      channelRef.current = null;
+      void supabase.removeChannel(channel);
     };
   }, []);
 
@@ -318,7 +442,6 @@ export function useWeatherRoom({
       pendingBatchRef.current[faction] + clampedDelta,
     );
 
-    // Zero-latency local optimistic update
     const now = Date.now();
     const optimisticRecord: CastRecord = {
       id: `opt-${now}-${Math.random().toString(36).slice(2, 8)}`,
@@ -331,6 +454,73 @@ export function useWeatherRoom({
 
     setCasts((prev) => [optimisticRecord, ...prev]);
   }, []);
+
+  const broadcastBattleStart = useCallback((payload: BattleBroadcastStart) => {
+    void channelRef.current?.send({
+      type: "broadcast",
+      event: "battle_start",
+      payload,
+    });
+  }, []);
+
+  const broadcastBattleCancel = useCallback(() => {
+    void channelRef.current?.send({
+      type: "broadcast",
+      event: "battle_cancel",
+      payload: {},
+    });
+  }, []);
+
+  const broadcastBattleVerdict = useCallback(
+    (payload: BattleBroadcastVerdict) => {
+      void channelRef.current?.send({
+        type: "broadcast",
+        event: "battle_verdict",
+        payload,
+      });
+    },
+    [],
+  );
+
+  const recordVerdict = useCallback(
+    async (input: RecordVerdictInput): Promise<number> => {
+      const supabase = supabaseRef.current!;
+      const uid = userIdRef.current;
+      if (uid) {
+        try {
+          await supabase.from("verdicts").insert({
+            winner: input.winner,
+            rain_pct: input.rainPct,
+            fog_pct: input.fogPct,
+            sun_pct: input.sunPct,
+            total_casts: input.totalCasts,
+            duration_sec: input.durationSec,
+            actual_temp_c: input.actualTempC,
+            actual_condition: input.actualCondition,
+            created_by: uid,
+          });
+        } catch {
+          // Non-blocking: UI verdict still proceeds smoothly
+        }
+      }
+
+      try {
+        const { count } = await supabase
+          .from("verdicts")
+          .select("id", { count: "exact", head: true });
+        if (typeof count === "number") {
+          setVerdictCount(count);
+          return count;
+        }
+      } catch {
+        // Ignore count error
+      }
+      const next = verdictCount + 1;
+      setVerdictCount(next);
+      return next;
+    },
+    [verdictCount],
+  );
 
   const computed = useMemo(() => {
     const fallback = realWeather ?? FALLBACK_REAL_LONDON;
@@ -367,9 +557,15 @@ export function useWeatherRoom({
 
   return {
     ...computed,
+    onlineCount,
+    verdictCount,
     realtimeConnected,
     authStatus,
     userId,
     enqueueCast,
+    broadcastBattleStart,
+    broadcastBattleCancel,
+    broadcastBattleVerdict,
+    recordVerdict,
   };
 }

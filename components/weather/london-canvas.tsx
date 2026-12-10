@@ -30,6 +30,7 @@ export interface LondonSceneHandle {
   triggerLightning: () => void;
   triggerFoghornPulse: () => void;
   triggerBigBenPulse: () => void;
+  triggerSunSurge: () => void;
   addSunFriction: (delta: number) => number;
   getSunFriction: () => number;
   setShakeTilt: (tilt: number) => void;
@@ -333,6 +334,10 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
       },
       triggerBigBenPulse() {
         dynRef.current.bigBenPulse = 1.0;
+      },
+      triggerSunSurge() {
+        dynRef.current.sunPulse = 1.4;
+        dynRef.current.screenRecoil = Math.min(1.0, dynRef.current.screenRecoil + 0.55);
       },
       addSunFriction(delta: number) {
         dynRef.current.sunFriction = Math.min(
