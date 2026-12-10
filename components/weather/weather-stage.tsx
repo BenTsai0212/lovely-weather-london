@@ -7,13 +7,23 @@ import {
 } from "@/components/weather/battle-verdict";
 import { LondonCanvas } from "@/components/weather/london-canvas";
 import { StageQrCode } from "@/components/weather/stage-qr-code";
+import { TunePanel } from "@/components/weather/tune-panel";
 import { WeatherAudioEngine } from "@/lib/weather/audio-engine";
-import { formatGmtClock, getWeatherCopy } from "@/lib/weather/copy";
+import {
+  formatGmtClock,
+  getWeatherCopy,
+  resolveDominantWeather,
+} from "@/lib/weather/copy";
 import { DEFAULT_TUNING } from "@/lib/weather/tuning";
 import { useRealLondonWeather } from "@/lib/weather/use-real-london-weather";
 import { useWeatherRoom } from "@/lib/weather/use-weather-room";
 import { useWeatherSensors } from "@/lib/weather/use-weather-sensors";
-import type { CastBurst, Faction, WeatherShares } from "@/lib/weather/types";
+import type {
+  CastBurst,
+  Faction,
+  WeatherShares,
+  WeatherTuning,
+} from "@/lib/weather/types";
 
 const FACTION_META: Record<Faction, { label: string; gesture: string }> = {
   rain: { label: "Rain", gesture: "Tap to pour" },
@@ -29,6 +39,12 @@ export function WeatherStage() {
   const [gmtClock, setGmtClock] = useState<string>("--:-- GMT");
   const [isScreenMode, setIsScreenMode] = useState(false);
   const [isStageMode, setIsStageMode] = useState(false);
+  const [isTuneEnabled, setIsTuneEnabled] = useState(false);
+  const [showTunePanel, setShowTunePanel] = useState(false);
+  const [tuning, setTuning] = useState<WeatherTuning>(DEFAULT_TUNING);
+  const [overrideShares, setOverrideShares] = useState<WeatherShares | null>(
+    null,
+  );
   const [stageJoinUrl, setStageJoinUrl] = useState(
     `${FALLBACK_ORIGIN}/?stage=1`,
   );
@@ -56,15 +72,18 @@ export function WeatherStage() {
   const rubDistRef = useRef(0);
   const fogHoldIntervalRef = useRef<number | null>(null);
 
-  // Detect ?screen & ?stage=1 query params + instantiate Web Audio engine
+  // Detect ?screen, ?stage=1 & ?tune query params + instantiate Web Audio engine
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const screenParam =
       params.has("screen") && params.get("screen") !== "0";
     const stageParam = !screenParam && params.get("stage") === "1";
+    const tuneParam = params.has("tune") && params.get("tune") !== "0";
 
     setIsScreenMode(screenParam);
     setIsStageMode(stageParam);
+    setIsTuneEnabled(tuneParam);
+    setShowTunePanel(tuneParam);
     setStageJoinUrl(`${window.location.origin}/?stage=1`);
 
     const engine = new WeatherAudioEngine({
@@ -145,10 +164,20 @@ export function WeatherStage() {
   const latestClockRef = useRef(gmtClock);
   latestClockRef.current = gmtClock;
 
+  const activeShares = overrideShares ?? room.shares;
+  const activeDominant = overrideShares
+    ? resolveDominantWeather(overrideShares, 24)
+    : room.dominant;
+
   const copy = useMemo(
-    () => getWeatherCopy(room.dominant, realWeather.faction),
-    [room.dominant, realWeather.faction],
+    () => getWeatherCopy(activeDominant, realWeather.faction),
+    [activeDominant, realWeather.faction],
   );
+
+  // Sync tuning audio volume live to Web Audio engine
+  useEffect(() => {
+    audioRef.current?.setVolume(tuning.audioVolume);
+  }, [tuning.audioVolume]);
 
   // Start / reset 30-second stage battle
   const startBattle = useCallback(() => {
@@ -376,9 +405,9 @@ export function WeatherStage() {
   }, [clearFogHold]);
 
   const pct = {
-    rain: Math.round(room.shares.rain * 100),
-    fog: Math.round(room.shares.fog * 100),
-    sun: Math.round(room.shares.sun * 100),
+    rain: Math.round(activeShares.rain * 100),
+    fog: Math.round(activeShares.fog * 100),
+    sun: Math.round(activeShares.sun * 100),
   };
 
   return (
@@ -391,8 +420,8 @@ export function WeatherStage() {
       className="relative h-[100dvh] w-screen overflow-hidden bg-[#070503] text-[#ffcf70] weather-stage-lock"
     >
       <LondonCanvas
-        targetShares={room.shares}
-        tuning={DEFAULT_TUNING}
+        targetShares={activeShares}
+        tuning={tuning}
         burstsRef={burstsRef}
         rainTiltRef={rainTiltRef}
         edgePulseRef={edgePulseRef}
@@ -402,9 +431,18 @@ export function WeatherStage() {
         onFrameShares={handleFrameShares}
       />
 
-      {/* Top-right minimal monochrome controls (audio + 30s battle on /?screen) */}
+      {/* Top-right minimal monochrome controls (audio + 30s battle on /?screen + ?tune) */}
       <div className="fixed right-5 top-5 z-20 flex flex-col items-end gap-2 sm:right-8 sm:top-7">
         <div className="flex items-center gap-2">
+          {isTuneEnabled && (
+            <button
+              type="button"
+              onClick={() => setShowTunePanel((prev) => !prev)}
+              className="border border-[#ffbe4f]/40 bg-black/45 px-2.5 py-1 font-mono-label text-[10px] uppercase tracking-[0.16em] text-[#ffe19c] hover:border-[#ffd27a]"
+            >
+              {showTunePanel ? "TUNE · OPEN" : "TUNE"}
+            </button>
+          )}
           {isScreenMode && battleSecondsLeft === null && (
             <button
               type="button"
@@ -624,6 +662,22 @@ export function WeatherStage() {
           realWeather={realWeather}
           onRunAgain={startBattle}
           onDismiss={() => setVerdict(null)}
+        />
+      )}
+
+      {/* Hidden ?tune live visual/audio tuning panel */}
+      {isTuneEnabled && showTunePanel && (
+        <TunePanel
+          tuning={tuning}
+          onChange={setTuning}
+          overrideShares={overrideShares}
+          onOverrideShares={setOverrideShares}
+          onTestBigBen={() => {
+            ensureAudioUnlocked();
+            bigBenFlashRef.current = 1.0;
+            audioRef.current?.playBigBenChime();
+          }}
+          onClose={() => setShowTunePanel(false)}
         />
       )}
     </main>
