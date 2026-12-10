@@ -32,11 +32,10 @@ export function StageQrCode({ url, visible }: StageQrCodeProps) {
   // 4-module quiet zone, warm cream-amber #ffebc0 background, deep black #070300 modules
   const quietZone = 4;
   const viewBoxSize = modulesCount + quietZone * 2;
-  const displayHost = url.replace(/^https?:\/\//, "");
 
   return (
     <div
-      className={`fixed right-6 bottom-16 sm:right-9 sm:bottom-16 flex flex-col items-end gap-2 z-20 transition-all duration-350 ${
+      className={`fixed right-6 bottom-16 sm:right-9 sm:bottom-16 flex flex-col items-end gap-1.5 z-20 transition-all duration-350 ${
         visible
           ? "opacity-100 pointer-events-auto translate-y-0"
           : "opacity-0 pointer-events-none translate-y-2.5"
@@ -44,8 +43,8 @@ export function StageQrCode({ url, visible }: StageQrCodeProps) {
     >
       <div className="rounded-sm bg-[#ffebc0] shadow-[0_0_40px_rgba(255,166,32,0.42)] ring-1 ring-[#ffb838]/60 overflow-hidden">
         <svg
-          width="168"
-          height="168"
+          width="164"
+          height="164"
           viewBox={`-${quietZone} -${quietZone} ${viewBoxSize} ${viewBoxSize}`}
           shapeRendering="crispEdges"
           role="img"
@@ -61,13 +60,8 @@ export function StageQrCode({ url, visible }: StageQrCodeProps) {
           <path d={pathD} fill="#070300" />
         </svg>
       </div>
-      <div className="text-right amber-subtle">
-        <div className="mono-bulletin text-[10px] uppercase tracking-[0.22em] text-[#ffe4ab]">
-          Scan to bend London&apos;s weather
-        </div>
-        <div className="mono-bulletin text-[9px] tracking-[0.12em] text-[#ffb849]/75 mt-0.5">
-          {displayHost}
-        </div>
+      <div className="mono-bulletin text-[10px] uppercase tracking-[0.24em] text-[#ffe4ab]/90 amber-subtle">
+        Scan to cast
       </div>
     </div>
   );
