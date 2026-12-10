@@ -187,9 +187,12 @@ export function WeatherStage() {
   // Live Real London Weather via Supabase Edge Function (Open-Meteo)
   const { realWeather } = useRealLondonWeather();
 
-  // Remote Realtime cast handler
+  // Remote Realtime cast handler (phones controlling the Master screen!)
   const handleRemoteCast = useCallback(
     ({ faction: f, intensity }: { faction: Faction; intensity: number }) => {
+      // Any incoming phone cast immediately restores live Realtime mode if a ?tune preset was active
+      setActivePreset("live");
+
       recentCastTimesRef.current.push(Date.now());
       if (battleRemainingRef.current > 0) {
         battleTotalCastsRef.current += 1;
@@ -201,8 +204,10 @@ export function WeatherStage() {
       const rx = (0.14 + Math.random() * 0.72) * dims.width;
       const ry = (0.18 + Math.random() * 0.46) * dims.height;
 
-      sceneRef.current?.spawnCastVisual(f, rx, ry, intensity, false, {
-        intensity,
+      // In Big Screen master mode, render incoming audience casts at full vividness!
+      const vividMaster = screenModeRef.current;
+      sceneRef.current?.spawnCastVisual(f, rx, ry, intensity, vividMaster, {
+        intensity: vividMaster ? Math.max(1.2, intensity) : intensity,
       });
 
       const engine = audioRef.current;
@@ -211,7 +216,7 @@ export function WeatherStage() {
           f,
           rx / Math.max(1, dims.width),
           getRecentCastDensity(),
-          false,
+          vividMaster,
         );
       }
     },
@@ -652,9 +657,12 @@ export function WeatherStage() {
     : "Sound · Off";
 
   const modeSuffix = stageSilentMelody ? " · stage-sync phone" : "";
-  const realtimeText = usingActualFallback
-    ? "Live via Supabase Realtime · 0 casts · mirroring real London"
-    : `Live via Supabase Realtime · ${room.totalCasts} ${room.totalCasts === 1 ? "cast" : "casts"} in the last minute${modeSuffix}`;
+  const realtimeText =
+    activePreset !== "live"
+      ? `Local ?tune preview (${activePreset}) · any phone cast resumes live`
+      : usingActualFallback
+        ? "Live via Supabase Realtime · 0 casts · mirroring real London"
+        : `Live via Supabase Realtime · ${room.totalCasts} ${room.totalCasts === 1 ? "cast" : "casts"} in the last minute${modeSuffix}`;
 
   return (
     <>
@@ -721,7 +729,13 @@ export function WeatherStage() {
               <>
                 <button
                   type="button"
-                  onClick={() => setScreenMode((prev) => !prev)}
+                  onClick={() => {
+                    setScreenMode((prev) => {
+                      const next = !prev;
+                      if (next) setActivePreset("live");
+                      return next;
+                    });
+                  }}
                   className={`ghost-btn ${screenMode ? "active" : ""}`}
                   title="Toggle Big Screen Projector + QR Mode (Q)"
                 >
@@ -886,6 +900,23 @@ export function WeatherStage() {
                   )}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Big Screen Live Share Readout */}
+          {screenMode && (
+            <div className="pointer-events-none flex items-center justify-center gap-6 mono-bulletin text-xs uppercase tracking-[0.22em] text-[#ffebc0]/88 amber-subtle">
+              <span>
+                Rain <span className="tabular-nums text-[#ffd275]">{rPct}%</span>
+              </span>
+              <span className="text-[#ffaa2b]/35">·</span>
+              <span>
+                Fog <span className="tabular-nums text-[#ffd275]">{fPct}%</span>
+              </span>
+              <span className="text-[#ffaa2b]/35">·</span>
+              <span>
+                Sun <span className="tabular-nums text-[#ffd275]">{sPct}%</span>
+              </span>
             </div>
           )}
 
