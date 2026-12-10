@@ -9,17 +9,17 @@ export const metadata: Metadata = {
   metadataBase: new URL(defaultUrl),
   title: "Lovely Weather London",
   description:
-    "The room decides London's weather in real time — an interactive sodium-light homage to Olafur Eliasson's The Weather Project.",
+    "Control London weather together in real time. Tap, shake, or blow for Rain, Fog, or Sun.",
   openGraph: {
     title: "Lovely Weather London",
     description:
-      "The room decides London's weather in real time — Rain, Fog, or Sun via Supabase Realtime.",
+      "Control London weather together in real time. Tap, shake, or blow for Rain, Fog, or Sun.",
   },
   twitter: {
     card: "summary_large_image",
     title: "Lovely Weather London",
     description:
-      "The room decides London's weather in real time — Rain, Fog, or Sun via Supabase Realtime.",
+      "Control London weather together in real time. Tap, shake, or blow for Rain, Fog, or Sun.",
   },
 };
 
