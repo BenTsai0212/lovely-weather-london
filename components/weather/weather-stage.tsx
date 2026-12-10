@@ -12,6 +12,7 @@ import { formatGmtClock, getWeatherCopy } from "@/lib/weather/copy";
 import { DEFAULT_TUNING } from "@/lib/weather/tuning";
 import { useRealLondonWeather } from "@/lib/weather/use-real-london-weather";
 import { useWeatherRoom } from "@/lib/weather/use-weather-room";
+import { useWeatherSensors } from "@/lib/weather/use-weather-sensors";
 import type { CastBurst, Faction, WeatherShares } from "@/lib/weather/types";
 
 const FACTION_META: Record<Faction, { label: string; gesture: string }> = {
@@ -247,6 +248,31 @@ export function WeatherStage() {
     },
     [room],
   );
+
+  const handleShakeRain = useCallback(
+    (tilt: number, intensity: number) => {
+      rainTiltRef.current = tilt;
+      const normX = Math.max(0.15, Math.min(0.85, 0.5 + tilt * 0.28));
+      triggerLocalCast("rain", normX, 0.28, intensity, { tilt });
+    },
+    [triggerLocalCast],
+  );
+
+  const handleBlowFog = useCallback(
+    (strength: number) => {
+      // First impart a subtle wind gust, then erupt mist upward from screen bottom edge
+      rainTiltRef.current = (Math.random() - 0.5) * 0.7;
+      const bx = 0.26 + Math.random() * 0.48;
+      triggerLocalCast("fog", bx, 0.9, strength > 1.0 ? 2 : 1);
+    },
+    [triggerLocalCast],
+  );
+
+  const sensors = useWeatherSensors({
+    enabled: !isScreenMode,
+    onShakeRain: handleShakeRain,
+    onBlowFog: handleBlowFog,
+  });
 
   const clearFogHold = useCallback(() => {
     if (fogHoldIntervalRef.current !== null) {
@@ -513,6 +539,55 @@ export function WeatherStage() {
             <span className="pointer-events-none font-mono-label text-[10px] uppercase tracking-[0.14em] text-[#ffcf70]/60 ml-1">
               · {FACTION_META[selectedFaction].gesture}
             </span>
+
+            {/* Explicit opt-in iPhone sensor triggers (never prompted on load) */}
+            {selectedFaction === "rain" &&
+              sensors.motionStatus !== "unsupported" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    ensureAudioUnlocked();
+                    void sensors.toggleMotionSensor();
+                  }}
+                  className={`border px-2.5 py-1.5 font-mono-label text-[10px] uppercase tracking-[0.15em] transition-colors ${
+                    sensors.motionStatus === "active"
+                      ? "border-[#ffd27a] bg-[#ffb845]/25 text-[#ffe6ad]"
+                      : "border-[#ffbe4f]/30 bg-black/40 text-[#ffcf70]/75 hover:border-[#ffbe4f]/70 hover:text-[#ffe19c]"
+                  }`}
+                >
+                  {sensors.motionStatus === "active"
+                    ? "SHAKE · LIVE"
+                    : sensors.motionStatus === "denied"
+                      ? "SHAKE · DENIED"
+                      : "SHAKE · ENABLE"}
+                </button>
+              )}
+
+            {selectedFaction === "fog" &&
+              sensors.micStatus !== "unsupported" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    ensureAudioUnlocked();
+                    void sensors.toggleMicSensor();
+                  }}
+                  className={`border px-2.5 py-1.5 font-mono-label text-[10px] uppercase tracking-[0.15em] transition-colors ${
+                    sensors.micStatus === "active"
+                      ? "border-[#ffd27a] bg-[#ffb845]/25 text-[#ffe6ad]"
+                      : sensors.micStatus === "calibrating"
+                        ? "border-[#ffd27a]/70 bg-[#ffb845]/15 text-[#ffe19c] animate-pulse"
+                        : "border-[#ffbe4f]/30 bg-black/40 text-[#ffcf70]/75 hover:border-[#ffbe4f]/70 hover:text-[#ffe19c]"
+                  }`}
+                >
+                  {sensors.micStatus === "calibrating"
+                    ? "CALIBRATING 1S…"
+                    : sensors.micStatus === "active"
+                      ? "BLOW · LIVE"
+                      : sensors.micStatus === "denied"
+                        ? "MIC · DENIED"
+                        : "BLOW · ENABLE"}
+                </button>
+              )}
           </div>
         )}
 
