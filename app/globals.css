@@ -86,12 +86,12 @@
 
 .ghost-btn {
   background: none;
-  border: 1px solid rgba(255, 184, 72, 0.24);
-  color: rgba(255, 214, 140, 0.76);
+  border: 1px solid rgba(255, 184, 72, 0.16);
+  color: rgba(255, 214, 140, 0.68);
   border-radius: 999px;
-  padding: 4px 11px;
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  font-size: 10px;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   cursor: pointer;
   transition: all 200ms ease;

@@ -65,6 +65,7 @@ export function WeatherStage() {
 
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [firstCastDone, setFirstCastDone] = useState(false);
+  const [hasTuneParam, setHasTuneParam] = useState(false);
   const [tuneOpen, setTuneOpen] = useState(false);
   const [tuning, setTuning] = useState<DemoTuning>(() =>
     cloneTuning(DEFAULT_DEMO_TUNING),
@@ -75,9 +76,6 @@ export function WeatherStage() {
   const [battleRemaining, setBattleRemaining] = useState<number>(0);
   const [verdict, setVerdict] = useState<VerdictState | null>(null);
   const [verdictVisible, setVerdictVisible] = useState(false);
-
-  // Sensor status whisper
-  const [sensorHint, setSensorHint] = useState<string>("");
 
   // Smooth copy crossfade state matching reference prototype
   const [displayedDominant, setDisplayedDominant] =
@@ -134,6 +132,7 @@ export function WeatherStage() {
     setScreenMode(hasScreen);
     setIsStageParam(hasStage);
     setStageSilentMelody(hasStage);
+    setHasTuneParam(hasTune);
     setTuneOpen(hasTune);
     setStageJoinUrl(`${window.location.origin}/?stage=1`);
 
@@ -461,7 +460,6 @@ export function WeatherStage() {
       dims.height * 0.32,
       { intensity: 2.2, shakeDir: dir },
     );
-    setSensorHint("Shake burst cast (intensity 2.2x)");
   }, [unlockAudioOnGesture, registerLocalCast]);
 
   const simulateBlow = useCallback(() => {
@@ -482,7 +480,6 @@ export function WeatherStage() {
         );
       }, i * 140);
     }
-    setSensorHint("Breath mist jet from bottom bezel!");
   }, [unlockAudioOnGesture, registerLocalCast]);
 
   const handleSensorButtonClick = useCallback(async () => {
@@ -492,13 +489,11 @@ export function WeatherStage() {
         simulateShake();
       } else {
         await sensors.toggleMotionSensor();
-        setSensorHint("iPhone Shake Active · Shake to pour!");
       }
     } else if (faction === "fog") {
       if (sensors.micStatus === "active") {
         simulateBlow();
       } else {
-        setSensorHint("Calibrating room noise (1s)...");
         await sensors.toggleMicSensor();
       }
     }
@@ -509,16 +504,6 @@ export function WeatherStage() {
     simulateShake,
     simulateBlow,
   ]);
-
-  useEffect(() => {
-    if (sensors.micStatus === "active") {
-      setSensorHint("Mic Ready · Blow on bottom mic for Fog");
-    } else if (sensors.micStatus === "denied") {
-      setSensorHint("Mic denied · Hold glass still works");
-    } else if (sensors.motionStatus === "denied") {
-      setSensorHint("Motion denied · Tap still works");
-    }
-  }, [sensors.micStatus, sensors.motionStatus]);
 
   // Canvas pointer handlers (1:1 from reference prototype lines 2833-2875)
   const handleCanvasPointerDown = useCallback(
@@ -652,17 +637,16 @@ export function WeatherStage() {
 
   const soundLabel = soundEnabled
     ? stageSilentMelody
-      ? "Sound · SFX"
-      : "Sound · On"
-    : "Sound · Off";
+      ? "SFX"
+      : "Sound"
+    : "Muted";
 
-  const modeSuffix = stageSilentMelody ? " · stage-sync phone" : "";
   const realtimeText =
     activePreset !== "live"
-      ? `Local ?tune preview (${activePreset}) · any phone cast resumes live`
+      ? `Preview · ${activePreset}`
       : usingActualFallback
-        ? "Live via Supabase Realtime · 0 casts · mirroring real London"
-        : `Live via Supabase Realtime · ${room.totalCasts} ${room.totalCasts === 1 ? "cast" : "casts"} in the last minute${modeSuffix}`;
+        ? "Supabase Realtime · Mirroring London"
+        : `Supabase Realtime · ${room.totalCasts} ${room.totalCasts === 1 ? "cast" : "casts"}/min`;
 
   return (
     <>
@@ -701,26 +685,26 @@ export function WeatherStage() {
             </h1>
 
             <div
-              className={`copy-transition mt-3 pl-3 border-l border-[#ffb840]/45 max-w-md amber-subtle ${
+              className={`copy-transition mt-3 pl-3 border-l border-[#ffb840]/35 max-w-md amber-subtle ${
                 copyFading ? "opacity-0" : "opacity-100"
               }`}
             >
-              <div className="mono-bulletin text-[9px] sm:text-[10px] uppercase tracking-[0.22em] text-[#ffb438]/75">
+              <div className="mono-bulletin text-[9px] sm:text-[10px] uppercase tracking-[0.22em] text-[#ffb438]/65">
                 Shipping Forecast · <span>{gmtClock}</span>
               </div>
-              <p className="mt-0.5 text-xs sm:text-[13px] tracking-[0.015em] text-[#ffd790]/82 leading-relaxed">
+              <p className="mt-0.5 text-xs sm:text-[13px] tracking-[0.015em] text-[#ffd790]/72 leading-relaxed">
                 {copy.forecast}
               </p>
             </div>
           </div>
 
           {/* Minimal Utility Bar */}
-          <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 shrink-0">
             <button
               type="button"
               onClick={toggleSound}
               className={`ghost-btn ${soundEnabled ? "active" : ""}`}
-              title="Toggle Web Audio synthesizer (M)"
+              title="Toggle sound (M)"
             >
               {soundLabel}
             </button>
@@ -737,34 +721,34 @@ export function WeatherStage() {
                     });
                   }}
                   className={`ghost-btn ${screenMode ? "active" : ""}`}
-                  title="Toggle Big Screen Projector + QR Mode (Q)"
+                  title="Toggle Big Screen + QR (Q)"
                 >
-                  {screenMode ? "Exit Big Screen" : "Big Screen · QR"}
+                  {screenMode ? "Exit Stage" : "Stage · QR"}
                 </button>
                 <button
                   type="button"
                   onClick={toggleBattle}
                   className={`ghost-btn ${battleRemaining > 0 ? "active" : ""}`}
-                  title="Start 30s room-wide stage battle (B)"
+                  title="30-second battle (B)"
                 >
-                  {battleRemaining > 0
-                    ? `Battle · ${battleRemaining}s`
-                    : "30s Battle"}
+                  {battleRemaining > 0 ? `${battleRemaining}s` : "30s"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setTuneOpen((prev) => !prev)}
-                  className={`ghost-btn ${tuneOpen ? "active" : ""}`}
-                  title="Open live ?tune parameters (T)"
-                >
-                  ?tune
-                </button>
+                {hasTuneParam && (
+                  <button
+                    type="button"
+                    onClick={() => setTuneOpen((prev) => !prev)}
+                    className={`ghost-btn ${tuneOpen ? "active" : ""}`}
+                    title="Tuning drawer (T)"
+                  >
+                    Tune
+                  </button>
+                )}
               </>
             )}
           </div>
         </div>
 
-        {/* Center Stage: First-Gesture Hint OR 30s Battle Verdict */}
+        {/* Center Stage: Minimal Touch Whisper OR 30s Battle Verdict */}
         <div className="self-center text-center pointer-events-none my-auto px-4">
           {!screenMode && !verdict && (
             <div
@@ -772,9 +756,8 @@ export function WeatherStage() {
                 firstCastDone ? "opacity-0" : "opacity-100"
               }`}
             >
-              <div className="text-[11px] uppercase tracking-[0.28em] text-[#ffd484]/74 amber-subtle">
-                Tap · Hold / Blow · Rub the sky to cast London&apos;s weather
-                &amp; unlock sound
+              <div className="mono-bulletin text-[10px] uppercase tracking-[0.32em] text-[#ffd484]/62 amber-subtle">
+                Touch the sky
               </div>
             </div>
           )}
@@ -831,8 +814,8 @@ export function WeatherStage() {
                       {rPct}%
                     </span>
                   </div>
-                  <div className="text-[10px] tracking-[0.14em] uppercase opacity-60 mt-0.5">
-                    Tap or Shake
+                  <div className="text-[9px] tracking-[0.18em] uppercase opacity-50 mt-0.5">
+                    Tap
                   </div>
                 </button>
                 <span className="text-[#ffaa2b]/25 text-xs">·</span>
@@ -850,8 +833,8 @@ export function WeatherStage() {
                       {fPct}%
                     </span>
                   </div>
-                  <div className="text-[10px] tracking-[0.14em] uppercase opacity-60 mt-0.5">
-                    Hold or Blow
+                  <div className="text-[9px] tracking-[0.18em] uppercase opacity-50 mt-0.5">
+                    Hold
                   </div>
                 </button>
                 <span className="text-[#ffaa2b]/25 text-xs">·</span>
@@ -869,36 +852,38 @@ export function WeatherStage() {
                       {sPct}%
                     </span>
                   </div>
-                  <div className="text-[10px] tracking-[0.14em] uppercase opacity-60 mt-0.5">
-                    Rub Glass
+                  <div className="text-[9px] tracking-[0.18em] uppercase opacity-50 mt-0.5">
+                    Rub
                   </div>
                 </button>
               </div>
 
-              {/* Contextual iPhone Sensor Pill (Only when Rain or Fog selected) */}
+              {/* Minimal Contextual Sensor Pill */}
               {(faction === "rain" || faction === "fog") && (
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleSensorButtonClick()}
-                    className="ghost-btn text-[10px] py-0.5 px-3"
-                  >
-                    {faction === "rain"
-                      ? sensors.motionStatus === "active"
-                        ? "Shake Active · Test Shake"
-                        : "Enable iPhone Shake · or Test"
-                      : sensors.micStatus === "calibrating"
-                        ? "Calibrating Room Noise (1s)..."
-                        : sensors.micStatus === "active"
-                          ? "Mic Blow Active · Test Blow"
-                          : "Enable Mic Blow · or Test"}
-                  </button>
-                  {sensorHint && (
-                    <span className="mono-bulletin text-[10px] text-[#ffb849]/65">
-                      {sensorHint}
-                    </span>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSensorButtonClick()}
+                  className={`ghost-btn text-[9px] py-0.5 px-3 ${
+                    (faction === "rain" && sensors.motionStatus === "active") ||
+                    (faction === "fog" && sensors.micStatus === "active")
+                      ? "active"
+                      : ""
+                  }`}
+                >
+                  {faction === "rain"
+                    ? sensors.motionStatus === "active"
+                      ? "Shake · Live"
+                      : sensors.motionStatus === "denied"
+                        ? "Shake Off"
+                        : "Shake"
+                    : sensors.micStatus === "calibrating"
+                      ? "Calibrating…"
+                      : sensors.micStatus === "active"
+                        ? "Blow · Live"
+                        : sensors.micStatus === "denied"
+                          ? "Mic Off"
+                          : "Blow"}
+                </button>
               )}
             </div>
           )}
