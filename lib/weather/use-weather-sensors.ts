@@ -14,6 +14,10 @@ interface UseWeatherSensorsOptions {
   enabled: boolean;
   onShakeRain: (tilt: number, intensity: number) => void;
   onBlowFog: (strength: number) => void;
+  /** Optional gentle wrist-tilt callback (Autonomy / cross-disability comfort mode — no vigorous shake required) */
+  onGentleTilt?: (tiltNorm: number, strength: number) => void;
+  /** When true, accepts gentler exhale or quiet vocal hums without requiring forceful wind shear */
+  softBreathMode?: boolean;
 }
 
 interface DeviceMotionEventConstructorWithPermission {
@@ -24,18 +28,25 @@ export function useWeatherSensors({
   enabled,
   onShakeRain,
   onBlowFog,
+  onGentleTilt,
+  softBreathMode = false,
 }: UseWeatherSensorsOptions) {
   const [motionStatus, setMotionStatus] = useState<SensorStatus>("idle");
   const [micStatus, setMicStatus] = useState<SensorStatus>("idle");
 
   const onShakeRainRef = useRef(onShakeRain);
   const onBlowFogRef = useRef(onBlowFog);
+  const onGentleTiltRef = useRef(onGentleTilt);
+  const softBreathModeRef = useRef(softBreathMode);
   onShakeRainRef.current = onShakeRain;
   onBlowFogRef.current = onBlowFog;
+  onGentleTiltRef.current = onGentleTilt;
+  softBreathModeRef.current = softBreathMode;
 
   // Motion state refs
   const motionActiveRef = useRef(false);
   const lastShakeAtRef = useRef(0);
+  const lastTiltAtRef = useRef(0);
   const prevGravityRef = useRef<{ x: number; y: number; z: number } | null>(
     null,
   );
@@ -109,6 +120,19 @@ export function useWeatherSensors({
         const tilt = clamp(ax / 11, -1, 1);
         const intensity = mag > 22 ? 2 : 1;
         onShakeRainRef.current(tilt, intensity);
+      }
+
+      // Gentle wrist-tilt detection using gravity vector (no forceful shaking needed!)
+      if (onGentleTiltRef.current && e.accelerationIncludingGravity) {
+        const gx = e.accelerationIncludingGravity.x ?? 0;
+        const gy = e.accelerationIncludingGravity.y ?? 0;
+        const tiltNorm = clamp(gx / 7.5, -1, 1);
+        const tiltMag = Math.max(Math.abs(gx), Math.abs(gy) > 7.5 ? 0 : Math.abs(gy) * 0.45);
+        if (tiltMag > 2.6 && now - lastTiltAtRef.current > 460) {
+          lastTiltAtRef.current = now;
+          const strength = clamp((tiltMag - 2.2) / 5.2 + 0.5, 0.5, 1.3);
+          onGentleTiltRef.current(tiltNorm, strength);
+        }
       }
     };
 
@@ -236,17 +260,21 @@ export function useWeatherSensors({
             setMicStatus("active");
           }
         } else {
-          // Detect <350Hz wind-shear energy ratio to reject loud venue speech/music
+          // Detect <350Hz wind-shear energy ratio (softer threshold in inclusive breath/hum mode)
+          const isSoft = softBreathModeRef.current;
           const windRatio = lowAvg / (midAvg + 0.018);
-          const surgeThreshold = Math.max(baselineLow * 2.05, 0.11);
+          const surgeThreshold = isSoft
+            ? Math.max(baselineLow * 1.55, 0.075)
+            : Math.max(baselineLow * 2.05, 0.11);
+          const minRatio = isSoft ? 1.08 : 1.42;
 
           if (
             lowAvg > surgeThreshold &&
-            windRatio > 1.42 &&
+            windRatio > minRatio &&
             now - lastBlowAtRef.current > 270
           ) {
             lastBlowAtRef.current = now;
-            const strength = clamp((lowAvg - surgeThreshold) * 3.5 + 0.5, 0.5, 1.5);
+            const strength = clamp((lowAvg - surgeThreshold) * 3.5 + 0.55, 0.55, 1.5);
             onBlowFogRef.current(strength);
           } else {
             // Gently adapt baseline to slow room noise drift when not blowing

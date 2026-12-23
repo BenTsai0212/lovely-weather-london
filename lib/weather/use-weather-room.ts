@@ -5,11 +5,25 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import { normalizeShares, resolveDominantWeather } from "@/lib/weather/copy";
 import type {
+  EnsembleCastPayload,
+  PlayerGlyph,
+  ResonanceBroadcastPayload,
+} from "@/lib/weather/ensemble";
+import type {
   Faction,
   RealLondonWeather,
   WeatherDominant,
   WeatherShares,
 } from "@/lib/weather/types";
+
+export interface PresencePlayer {
+  userId: string;
+  role: "stage" | "phone";
+  glyph?: PlayerGlyph;
+  label?: string;
+  anchorX?: number;
+  anchorY?: number;
+}
 
 export interface CastRecord {
   id: string;
@@ -60,7 +74,20 @@ const FALLBACK_REAL_LONDON: RealLondonWeather = {
 interface UseWeatherRoomOptions {
   realWeather?: RealLondonWeather | null;
   role?: "stage" | "phone";
-  onRemoteCast?: (cast: { faction: Faction; intensity: number }) => void;
+  channelName?: string;
+  playerMeta?: {
+    glyph: PlayerGlyph;
+    label: string;
+    anchorX: number;
+    anchorY: number;
+  };
+  onRemoteCast?: (cast: {
+    faction: Faction;
+    intensity: number;
+    userId: string;
+  }) => void;
+  onEnsembleCast?: (payload: EnsembleCastPayload) => void;
+  onResonance?: (payload: ResonanceBroadcastPayload) => void;
   onBattleStart?: (payload: BattleBroadcastStart) => void;
   onBattleCancel?: () => void;
   onBattleVerdict?: (payload: BattleBroadcastVerdict) => void;
@@ -72,12 +99,15 @@ export interface WeatherRoomState {
   totalCasts: number;
   activeCasters: number;
   onlineCount: number;
+  presentPlayers: PresencePlayer[];
   verdictCount: number;
   isFallbackToReal: boolean;
   realtimeConnected: boolean;
   authStatus: "connecting" | "ready" | "disabled" | "error";
   userId: string | null;
   enqueueCast: (faction: Faction, intensityDelta?: number) => void;
+  broadcastEnsembleCast: (payload: EnsembleCastPayload) => void;
+  broadcastResonance: (payload: ResonanceBroadcastPayload) => void;
   broadcastBattleStart: (payload: BattleBroadcastStart) => void;
   broadcastBattleCancel: () => void;
   broadcastBattleVerdict: (payload: BattleBroadcastVerdict) => void;
@@ -91,7 +121,11 @@ function isFaction(v: unknown): v is Faction {
 export function useWeatherRoom({
   realWeather,
   role = "stage",
+  channelName = "london-weather-casts",
+  playerMeta,
   onRemoteCast,
+  onEnsembleCast,
+  onResonance,
   onBattleStart,
   onBattleCancel,
   onBattleVerdict,
@@ -113,20 +147,27 @@ export function useWeatherRoom({
   >("connecting");
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [onlineCount, setOnlineCount] = useState(1);
+  const [presentPlayers, setPresentPlayers] = useState<PresencePlayer[]>([]);
   const [verdictCount, setVerdictCount] = useState(0);
 
   const userIdRef = useRef<string | null>(null);
   const roleRef = useRef(role);
   roleRef.current = role;
+  const playerMetaRef = useRef(playerMeta);
+  playerMetaRef.current = playerMeta;
 
   const callbacksRef = useRef({
     onRemoteCast,
+    onEnsembleCast,
+    onResonance,
     onBattleStart,
     onBattleCancel,
     onBattleVerdict,
   });
   callbacksRef.current = {
     onRemoteCast,
+    onEnsembleCast,
+    onResonance,
     onBattleStart,
     onBattleCancel,
     onBattleVerdict,
@@ -262,7 +303,7 @@ export function useWeatherRoom({
     void fetchVerdictCount();
 
     const channel = supabase
-      .channel("london-weather-casts", {
+      .channel(channelName, {
         config: {
           broadcast: { self: false },
           presence: { key: presenceKeyRef.current },
@@ -317,6 +358,7 @@ export function useWeatherRoom({
             callbacksRef.current.onRemoteCast?.({
               faction: record.faction,
               intensity: record.intensity,
+              userId: record.user_id,
             });
           }
         },
@@ -324,8 +366,71 @@ export function useWeatherRoom({
       .on("presence", { event: "sync" }, () => {
         if (cancelled) return;
         const state = channel.presenceState();
-        const count = Math.max(1, Object.keys(state).length);
+        const keys = Object.keys(state);
+        const count = Math.max(1, keys.length);
         setOnlineCount(count);
+
+        const parsedPlayers: PresencePlayer[] = [];
+        for (const key of keys) {
+          const entries = state[key] as Array<Record<string, unknown>> | undefined;
+          const meta = entries?.[0];
+          if (!meta) continue;
+          const uid =
+            typeof meta.userId === "string" && meta.userId
+              ? meta.userId
+              : key;
+          parsedPlayers.push({
+            userId: uid,
+            role: meta.role === "phone" ? "phone" : "stage",
+            glyph: meta.glyph as PlayerGlyph | undefined,
+            label: typeof meta.label === "string" ? meta.label : undefined,
+            anchorX: typeof meta.anchorX === "number" ? meta.anchorX : undefined,
+            anchorY: typeof meta.anchorY === "number" ? meta.anchorY : undefined,
+          });
+        }
+        setPresentPlayers(parsedPlayers);
+      })
+      .on("broadcast", { event: "ensemble_cast" }, ({ payload }) => {
+        if (cancelled || !payload) return;
+        const p = payload as Partial<EnsembleCastPayload>;
+        if (
+          typeof p.userId === "string" &&
+          isFaction(p.faction) &&
+          typeof p.anchorX === "number" &&
+          typeof p.anchorY === "number"
+        ) {
+          callbacksRef.current.onEnsembleCast?.({
+            userId: p.userId,
+            faction: p.faction,
+            intensity: typeof p.intensity === "number" ? p.intensity : 1,
+            anchorX: p.anchorX,
+            anchorY: p.anchorY,
+            glyph: p.glyph ?? "circle",
+            glyphChar: p.glyphChar ?? "○",
+            label: p.label ?? "London ○",
+            inputMode: p.inputMode ?? "auto",
+            fromBottomBreath: Boolean(p.fromBottomBreath),
+            shakeDir: typeof p.shakeDir === "number" ? p.shakeDir : undefined,
+          });
+        }
+      })
+      .on("broadcast", { event: "ensemble_resonance" }, ({ payload }) => {
+        if (cancelled || !payload) return;
+        const p = payload as Partial<ResonanceBroadcastPayload>;
+        if (
+          typeof p.fromUserId === "string" &&
+          typeof p.toUserId === "string" &&
+          isFaction(p.faction)
+        ) {
+          callbacksRef.current.onResonance?.({
+            fromUserId: p.fromUserId,
+            fromLabel: p.fromLabel ?? "Another light",
+            toUserId: p.toUserId,
+            toLabel: p.toLabel ?? "Another light",
+            faction: p.faction,
+            timestamp: typeof p.timestamp === "number" ? p.timestamp : Date.now(),
+          });
+        }
       })
       .on("broadcast", { event: "battle_start" }, ({ payload }) => {
         if (cancelled || !payload) return;
@@ -367,6 +472,8 @@ export function useWeatherRoom({
             void fetchRecentCasts();
             void channel.track({
               role: roleRef.current,
+              userId: userIdRef.current ?? presenceKeyRef.current,
+              ...(playerMetaRef.current ?? {}),
               joined_at: new Date().toISOString(),
             });
           }
@@ -394,7 +501,18 @@ export function useWeatherRoom({
       channelRef.current = null;
       void supabase.removeChannel(channel);
     };
-  }, []);
+  }, [channelName]);
+
+  // Keep presence metadata synced once anonymous auth resolves or playerMeta changes
+  useEffect(() => {
+    if (!realtimeConnected || !channelRef.current) return;
+    void channelRef.current.track({
+      role: roleRef.current,
+      userId: userId ?? presenceKeyRef.current,
+      ...(playerMeta ?? {}),
+      joined_at: new Date().toISOString(),
+    });
+  }, [realtimeConnected, userId, playerMeta]);
 
   // 3. Throttled batch flusher (max ~2.5 inserts/sec per user)
   useEffect(() => {
@@ -454,6 +572,25 @@ export function useWeatherRoom({
 
     setCasts((prev) => [optimisticRecord, ...prev]);
   }, []);
+
+  const broadcastEnsembleCast = useCallback((payload: EnsembleCastPayload) => {
+    void channelRef.current?.send({
+      type: "broadcast",
+      event: "ensemble_cast",
+      payload,
+    });
+  }, []);
+
+  const broadcastResonance = useCallback(
+    (payload: ResonanceBroadcastPayload) => {
+      void channelRef.current?.send({
+        type: "broadcast",
+        event: "ensemble_resonance",
+        payload,
+      });
+    },
+    [],
+  );
 
   const broadcastBattleStart = useCallback((payload: BattleBroadcastStart) => {
     void channelRef.current?.send({
@@ -558,11 +695,14 @@ export function useWeatherRoom({
   return {
     ...computed,
     onlineCount,
+    presentPlayers,
     verdictCount,
     realtimeConnected,
     authStatus,
     userId,
     enqueueCast,
+    broadcastEnsembleCast,
+    broadcastResonance,
     broadcastBattleStart,
     broadcastBattleCancel,
     broadcastBattleVerdict,

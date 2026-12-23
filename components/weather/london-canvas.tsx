@@ -10,7 +10,20 @@ import {
   computeWeatherIntensity,
   type DemoTuning,
 } from "@/lib/weather/tuning";
+import type { PlayerGlyph } from "@/lib/weather/ensemble";
 import type { Faction, WeatherShares } from "@/lib/weather/types";
+
+export interface SkyAnchorInput {
+  id: string;
+  xNorm: number;
+  yNorm: number;
+  glyph: PlayerGlyph;
+  label?: string;
+  faction?: Faction;
+  pulse?: number;
+  isSelf?: boolean;
+  isCompanion?: boolean;
+}
 
 export interface SpawnCastOpts {
   intensity?: number;
@@ -26,6 +39,13 @@ export interface LondonSceneHandle {
     weight: number,
     isLocal: boolean,
     opts?: SpawnCastOpts,
+  ) => void;
+  upsertSkyAnchor: (anchor: SkyAnchorInput) => void;
+  removeSkyAnchor: (id: string) => void;
+  spawnResonanceArc: (
+    from: { xNorm: number; yNorm: number },
+    to: { xNorm: number; yNorm: number },
+    faction: Faction,
   ) => void;
   triggerLightning: () => void;
   triggerFoghornPulse: () => void;
@@ -129,6 +149,31 @@ type LocalEffect =
       isLocal: boolean;
     };
 
+interface SkyAnchorState {
+  id: string;
+  xNorm: number;
+  yNorm: number;
+  glyph: PlayerGlyph;
+  label: string;
+  faction: Faction;
+  pulse: number; // 0..1 decays smoothly after casting
+  ringAge: number; // 0..1 expanding halo after casting
+  isSelf: boolean;
+  isCompanion: boolean;
+  lastSeenAt: number;
+}
+
+interface ResonanceArcState {
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  faction: Faction;
+  age: number;
+  maxAge: number;
+  archLift: number;
+}
+
 const LAMP_POSITIONS = [0.06, 0.19, 0.36, 0.5, 0.65, 0.8, 0.94];
 
 const TREES = [
@@ -222,6 +267,8 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
       pointerFaction: "rain" as Faction,
       localEffects: [] as LocalEffect[],
       ripples: [] as Ripple[],
+      skyAnchors: new Map<string, SkyAnchorState>(),
+      resonanceArcs: [] as ResonanceArcState[],
     });
 
     useImperativeHandle(ref, () => ({
@@ -325,6 +372,44 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
             isLocal,
           });
         }
+      },
+      upsertSkyAnchor(anchor) {
+        const map = dynRef.current.skyAnchors;
+        const prev = map.get(anchor.id);
+        const incomingPulse = anchor.pulse ?? 0;
+        map.set(anchor.id, {
+          id: anchor.id,
+          xNorm: anchor.xNorm,
+          yNorm: anchor.yNorm,
+          glyph: anchor.glyph,
+          label: anchor.label ?? prev?.label ?? "",
+          faction: anchor.faction ?? prev?.faction ?? "sun",
+          pulse: Math.max(prev?.pulse ?? 0, incomingPulse),
+          ringAge: incomingPulse > 0.2 ? 0.001 : (prev?.ringAge ?? 0),
+          isSelf: anchor.isSelf ?? prev?.isSelf ?? false,
+          isCompanion: anchor.isCompanion ?? prev?.isCompanion ?? false,
+          lastSeenAt: performance.now(),
+        });
+      },
+      removeSkyAnchor(id) {
+        dynRef.current.skyAnchors.delete(id);
+      },
+      spawnResonanceArc(from, to, faction) {
+        const arcs = dynRef.current.resonanceArcs;
+        if (arcs.length > 24) arcs.shift();
+        const dist = Math.hypot(to.xNorm - from.xNorm, to.yNorm - from.yNorm);
+        arcs.push({
+          fromX: from.xNorm,
+          fromY: from.yNorm,
+          toX: to.xNorm,
+          toY: to.yNorm,
+          faction,
+          age: 0,
+          maxAge: 2.9,
+          archLift: Math.max(0.06, Math.min(0.18, 0.06 + dist * 0.22)),
+        });
+        // Subtle warm screen breath on resonance
+        dynRef.current.sunPulse = Math.min(1.4, dynRef.current.sunPulse + 0.24);
       },
       triggerLightning() {
         dynRef.current.lightningFlash = 1.0;
@@ -2119,8 +2204,213 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
           c.restore();
         }
 
-        // I. LOCAL & REMOTE CAST EFFECTS + TOUCH FEEDBACK RING
+        // I. LOCAL & REMOTE CAST EFFECTS + ENSEMBLE PERSONAL ANCHORS & RESONANCE ARCS
         renderLocalEffects(c, dt, hue);
+
+        // I2. COOPERATIVE ENSEMBLE: PERSONAL SKY ANCHORS & SKY-INSPIRED RESONANCE ARCS
+        if (d.skyAnchors.size > 0 || d.resonanceArcs.length > 0) {
+          c.save();
+          c.globalCompositeOperation = "screen";
+
+          // Draw glowing golden Resonance Arcs connecting co-creating players
+          for (let i = d.resonanceArcs.length - 1; i >= 0; i--) {
+            const arc = d.resonanceArcs[i];
+            arc.age += dt;
+            const p = arc.age / arc.maxAge;
+            if (p >= 1) {
+              d.resonanceArcs.splice(i, 1);
+              continue;
+            }
+            const env =
+              p < 0.16
+                ? p / 0.16
+                : p > 0.72
+                  ? Math.max(0, (1 - p) / 0.28)
+                  : 1;
+
+            const x0 = arc.fromX * w;
+            const y0 = arc.fromY * h;
+            const x1 = arc.toX * w;
+            const y1 = arc.toY * h;
+            const mx = (x0 + x1) * 0.5;
+            const my = Math.min(y0, y1) - arc.archLift * h;
+
+            // Soft outer golden ribbon
+            const ribbonGrad = c.createLinearGradient(x0, y0, x1, y1);
+            ribbonGrad.addColorStop(
+              0,
+              `hsla(${hue + 14}, 100%, 88%, ${(env * 0.78).toFixed(3)})`,
+            );
+            ribbonGrad.addColorStop(
+              0.5,
+              `hsla(${hue + 18}, 100%, 96%, ${(env * 0.92).toFixed(3)})`,
+            );
+            ribbonGrad.addColorStop(
+              1,
+              `hsla(${hue + 14}, 100%, 88%, ${(env * 0.78).toFixed(3)})`,
+            );
+
+            c.save();
+            c.strokeStyle = `hsla(${hue + 8}, 100%, 66%, ${(env * 0.34).toFixed(3)})`;
+            c.lineWidth = 8.5;
+            c.lineCap = "round";
+            c.beginPath();
+            c.moveTo(x0, y0);
+            c.quadraticCurveTo(mx, my, x1, y1);
+            c.stroke();
+
+            c.strokeStyle = ribbonGrad;
+            c.lineWidth = 2.2;
+            c.beginPath();
+            c.moveTo(x0, y0);
+            c.quadraticCurveTo(mx, my, x1, y1);
+            c.stroke();
+
+            // 4 luminous light motes gliding along the quadratic arc in both directions
+            for (let m = 0; m < 4; m++) {
+              const dir = m % 2 === 0 ? 1 : -1;
+              const rawU = (p * 1.45 + m * 0.24) % 1;
+              const u = dir > 0 ? rawU : 1 - rawU;
+              const mu = 1 - u;
+              const px = mu * mu * x0 + 2 * mu * u * mx + u * u * x1;
+              const py = mu * mu * y0 + 2 * mu * u * my + u * u * y1;
+              const moteR = 4.2 + Math.sin(u * Math.PI) * 3.2;
+              const mg = c.createRadialGradient(px, py, 0, px, py, moteR * 3.2);
+              mg.addColorStop(
+                0,
+                `hsla(${hue + 18}, 100%, 98%, ${(env * 0.95).toFixed(3)})`,
+              );
+              mg.addColorStop(
+                0.45,
+                `hsla(${hue + 10}, 100%, 72%, ${(env * 0.45).toFixed(3)})`,
+              );
+              mg.addColorStop(1, `hsla(${hue}, 100%, 50%, 0)`);
+              c.fillStyle = mg;
+              c.beginPath();
+              c.arc(px, py, moteR * 3.2, 0, Math.PI * 2);
+              c.fill();
+            }
+            c.restore();
+          }
+
+          // Draw each connected player's Personal Sky Anchor & minimalist glyph
+          const nowMs = performance.now();
+          for (const [id, anc] of d.skyAnchors.entries()) {
+            // Auto-expire remote non-self, non-companion stale anchors after 90s
+            if (!anc.isSelf && !anc.isCompanion && nowMs - anc.lastSeenAt > 90_000) {
+              d.skyAnchors.delete(id);
+              continue;
+            }
+            anc.pulse = Math.max(0, anc.pulse - dt * 0.52);
+            if (anc.ringAge > 0) {
+              anc.ringAge += dt * 0.85;
+              if (anc.ringAge >= 1) anc.ringAge = 0;
+            }
+
+            const ax = anc.xNorm * w;
+            const ay = anc.yNorm * h + Math.sin(t * 1.5 + anc.xNorm * 12) * 3.5;
+            const breathe = 0.5 + 0.5 * Math.sin(t * 2.2 + anc.xNorm * 9);
+            const glowR = (anc.isSelf ? 28 : 22) + anc.pulse * 46 + breathe * 6;
+            const baseAlpha = (anc.isSelf ? 0.58 : 0.38) + anc.pulse * 0.42;
+
+            // Warm starlight halo
+            const ag = c.createRadialGradient(ax, ay, 1, ax, ay, glowR);
+            ag.addColorStop(
+              0,
+              `hsla(${hue + 16}, 100%, 95%, ${Math.min(0.96, baseAlpha + 0.25).toFixed(3)})`,
+            );
+            ag.addColorStop(
+              0.38,
+              `hsla(${hue + 8}, 100%, 66%, ${(baseAlpha * 0.55).toFixed(3)})`,
+            );
+            ag.addColorStop(1, `hsla(${hue}, 100%, 45%, 0)`);
+            c.fillStyle = ag;
+            c.beginPath();
+            c.arc(ax, ay, glowR, 0, Math.PI * 2);
+            c.fill();
+
+            // Expanding agency ring when casting ("that light is MINE!")
+            if (anc.ringAge > 0) {
+              const rr = 14 + anc.ringAge * 64;
+              const ra = (1 - anc.ringAge) * 0.85;
+              c.strokeStyle = `hsla(${hue + 14}, 100%, 88%, ${ra.toFixed(3)})`;
+              c.lineWidth = 1.8;
+              c.beginPath();
+              c.arc(ax, ay, rr, 0, Math.PI * 2);
+              c.stroke();
+            }
+
+            // Crisp minimalist geometric glyph
+            const gs = (anc.isSelf ? 9.5 : 7.8) + anc.pulse * 3.2;
+            c.save();
+            c.translate(ax, ay);
+            c.strokeStyle = `hsla(${hue + 18}, 100%, 94%, ${Math.min(0.98, 0.62 + anc.pulse * 0.38).toFixed(3)})`;
+            c.fillStyle = `hsla(${hue + 18}, 100%, 96%, ${Math.min(0.95, 0.55 + anc.pulse * 0.45).toFixed(3)})`;
+            c.lineWidth = anc.isSelf ? 2.0 : 1.5;
+            c.beginPath();
+            if (anc.glyph === "circle") {
+              c.arc(0, 0, gs, 0, Math.PI * 2);
+              c.stroke();
+            } else if (anc.glyph === "double") {
+              c.arc(0, 0, gs, 0, Math.PI * 2);
+              c.stroke();
+              c.beginPath();
+              c.arc(0, 0, gs * 0.42, 0, Math.PI * 2);
+              c.fill();
+            } else if (anc.glyph === "diamond") {
+              c.moveTo(0, -gs * 1.15);
+              c.lineTo(gs * 1.15, 0);
+              c.lineTo(0, gs * 1.15);
+              c.lineTo(-gs * 1.15, 0);
+              c.closePath();
+              c.stroke();
+            } else if (anc.glyph === "triangle") {
+              c.moveTo(0, -gs * 1.1);
+              c.lineTo(gs * 1.05, gs * 0.85);
+              c.lineTo(-gs * 1.05, gs * 0.85);
+              c.closePath();
+              c.stroke();
+            } else if (anc.glyph === "star") {
+              for (let k = 0; k < 4; k++) {
+                const a = (k * Math.PI) / 2;
+                c.moveTo(0, 0);
+                c.lineTo(Math.cos(a) * gs * 1.35, Math.sin(a) * gs * 1.35);
+              }
+              c.stroke();
+              c.beginPath();
+              c.arc(0, 0, 2.6, 0, Math.PI * 2);
+              c.fill();
+            } else {
+              c.moveTo(-gs, 0);
+              c.lineTo(gs, 0);
+              c.moveTo(0, -gs);
+              c.lineTo(0, gs);
+              c.stroke();
+            }
+            c.restore();
+
+            // Subtle floating callsign label when player casts (or gently for self/companion)
+            const labelAlpha = anc.isSelf
+              ? Math.min(0.88, 0.34 + anc.pulse * 0.56)
+              : anc.pulse > 0.08
+                ? Math.min(0.86, anc.pulse * 0.9)
+                : anc.isCompanion
+                  ? 0.32
+                  : 0;
+            if (labelAlpha > 0.04 && anc.label) {
+              c.save();
+              c.globalCompositeOperation = "source-over";
+              c.textAlign = "center";
+              c.font = '500 11px ui-monospace, "SF Mono", Menlo, monospace';
+              c.fillStyle = `rgba(255, 232, 178, ${labelAlpha.toFixed(3)})`;
+              c.shadowColor = "rgba(0, 0, 0, 0.9)";
+              c.shadowBlur = 8;
+              c.fillText(anc.label.toUpperCase(), ax, ay - gs - 11);
+              c.restore();
+            }
+          }
+          c.restore();
+        }
 
         if (
           d.pointerDown &&

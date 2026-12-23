@@ -817,6 +817,55 @@ export class MuseumAudioEngine {
     }
   }
 
+  /**
+   * Warm crystalline D-major9 / open-fifth chime triggered when two players' lights
+   * resonate across the sky in Cooperative Ensemble mode (Sky-inspired harmonic bloom).
+   */
+  public triggerResonanceChime(panNorm = 0.5): void {
+    if (!this.ready || !this.ctx || !this.soundEnabled || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Gentle rate-limit so simultaneous room resonances bloom smoothly without clipping
+    const recent = this.sfxTriggerTimes.filter((t) => now - t < 0.45);
+    if (recent.length > 6) return;
+
+    let dest: AudioNode = this.sfxBus;
+    if (typeof ctx.createStereoPanner === "function") {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.7, Math.min(0.7, (panNorm - 0.5) * 1.2));
+      panner.connect(this.sfxBus);
+      if (this.reverbNode) {
+        const revSend = ctx.createGain();
+        revSend.gain.value = 0.65;
+        panner.connect(revSend);
+        revSend.connect(this.reverbNode);
+      }
+      dest = panner;
+    }
+
+    // Lush open D-major9 shimmer (D5, A5, E6, Fs6) staggered gently like light crossing water
+    const notes = [NOTE.D5, NOTE.A5, NOTE.E6, NOTE.Fs6];
+    notes.forEach((freq, idx) => {
+      const start = now + idx * 0.065;
+      const dur = 1.9 - idx * 0.15;
+
+      const osc = ctx.createOscillator();
+      osc.type = idx < 2 ? "sine" : "triangle";
+      osc.frequency.setValueAtTime(freq, start);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime(0.085 - idx * 0.012, start + 0.045);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+      osc.connect(env);
+      env.connect(dest);
+      osc.start(start);
+      osc.stop(start + dur + 0.06);
+    });
+  }
+
   public dispose(): void {
     if (this.schedulerId !== null) {
       window.clearInterval(this.schedulerId);
