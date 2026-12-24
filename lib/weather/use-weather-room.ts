@@ -6,7 +6,8 @@ import { createClient } from "@/lib/supabase/client";
 import { normalizeShares, resolveDominantWeather } from "@/lib/weather/copy";
 import type {
   EnsembleCastPayload,
-  PlayerGlyph,
+  EnsemblePingPayload,
+  PhenomenonKind,
   ResonanceBroadcastPayload,
 } from "@/lib/weather/ensemble";
 import type {
@@ -19,10 +20,9 @@ import type {
 export interface PresencePlayer {
   userId: string;
   role: "stage" | "phone";
-  glyph?: PlayerGlyph;
-  label?: string;
   anchorX?: number;
   anchorY?: number;
+  hueShift?: number;
 }
 
 export interface CastRecord {
@@ -76,10 +76,9 @@ interface UseWeatherRoomOptions {
   role?: "stage" | "phone";
   channelName?: string;
   playerMeta?: {
-    glyph: PlayerGlyph;
-    label: string;
     anchorX: number;
     anchorY: number;
+    hueShift?: number;
   };
   onRemoteCast?: (cast: {
     faction: Faction;
@@ -87,6 +86,7 @@ interface UseWeatherRoomOptions {
     userId: string;
   }) => void;
   onEnsembleCast?: (payload: EnsembleCastPayload) => void;
+  onEnsemblePing?: (payload: EnsemblePingPayload) => void;
   onResonance?: (payload: ResonanceBroadcastPayload) => void;
   onBattleStart?: (payload: BattleBroadcastStart) => void;
   onBattleCancel?: () => void;
@@ -107,6 +107,7 @@ export interface WeatherRoomState {
   userId: string | null;
   enqueueCast: (faction: Faction, intensityDelta?: number) => void;
   broadcastEnsembleCast: (payload: EnsembleCastPayload) => void;
+  broadcastEnsemblePing: (payload: EnsemblePingPayload) => void;
   broadcastResonance: (payload: ResonanceBroadcastPayload) => void;
   broadcastBattleStart: (payload: BattleBroadcastStart) => void;
   broadcastBattleCancel: () => void;
@@ -118,6 +119,15 @@ function isFaction(v: unknown): v is Faction {
   return v === "rain" || v === "fog" || v === "sun";
 }
 
+function isPhenomenonKind(v: unknown): v is PhenomenonKind {
+  return (
+    v === "sunshower_prism" ||
+    v === "tyndall_rays" ||
+    v === "thames_mist_duet" ||
+    v === "unison_bloom"
+  );
+}
+
 export function useWeatherRoom({
   realWeather,
   role = "stage",
@@ -125,6 +135,7 @@ export function useWeatherRoom({
   playerMeta,
   onRemoteCast,
   onEnsembleCast,
+  onEnsemblePing,
   onResonance,
   onBattleStart,
   onBattleCancel,
@@ -159,6 +170,7 @@ export function useWeatherRoom({
   const callbacksRef = useRef({
     onRemoteCast,
     onEnsembleCast,
+    onEnsemblePing,
     onResonance,
     onBattleStart,
     onBattleCancel,
@@ -167,6 +179,7 @@ export function useWeatherRoom({
   callbacksRef.current = {
     onRemoteCast,
     onEnsembleCast,
+    onEnsemblePing,
     onResonance,
     onBattleStart,
     onBattleCancel,
@@ -382,10 +395,9 @@ export function useWeatherRoom({
           parsedPlayers.push({
             userId: uid,
             role: meta.role === "phone" ? "phone" : "stage",
-            glyph: meta.glyph as PlayerGlyph | undefined,
-            label: typeof meta.label === "string" ? meta.label : undefined,
             anchorX: typeof meta.anchorX === "number" ? meta.anchorX : undefined,
             anchorY: typeof meta.anchorY === "number" ? meta.anchorY : undefined,
+            hueShift: typeof meta.hueShift === "number" ? meta.hueShift : undefined,
           });
         }
         setPresentPlayers(parsedPlayers);
@@ -405,12 +417,27 @@ export function useWeatherRoom({
             intensity: typeof p.intensity === "number" ? p.intensity : 1,
             anchorX: p.anchorX,
             anchorY: p.anchorY,
-            glyph: p.glyph ?? "circle",
-            glyphChar: p.glyphChar ?? "○",
-            label: p.label ?? "London ○",
+            hueShift: typeof p.hueShift === "number" ? p.hueShift : 0,
             inputMode: p.inputMode ?? "auto",
             fromBottomBreath: Boolean(p.fromBottomBreath),
             shakeDir: typeof p.shakeDir === "number" ? p.shakeDir : undefined,
+          });
+        }
+      })
+      .on("broadcast", { event: "ensemble_ping" }, ({ payload }) => {
+        if (cancelled || !payload) return;
+        const p = payload as Partial<EnsemblePingPayload>;
+        if (
+          typeof p.userId === "string" &&
+          typeof p.anchorX === "number" &&
+          typeof p.anchorY === "number"
+        ) {
+          callbacksRef.current.onEnsemblePing?.({
+            userId: p.userId,
+            anchorX: p.anchorX,
+            anchorY: p.anchorY,
+            faction: isFaction(p.faction) ? p.faction : "sun",
+            hueShift: typeof p.hueShift === "number" ? p.hueShift : 0,
           });
         }
       })
@@ -420,14 +447,16 @@ export function useWeatherRoom({
         if (
           typeof p.fromUserId === "string" &&
           typeof p.toUserId === "string" &&
-          isFaction(p.faction)
+          isFaction(p.fromFaction) &&
+          isFaction(p.toFaction) &&
+          isPhenomenonKind(p.phenomenon)
         ) {
           callbacksRef.current.onResonance?.({
             fromUserId: p.fromUserId,
-            fromLabel: p.fromLabel ?? "Another light",
             toUserId: p.toUserId,
-            toLabel: p.toLabel ?? "Another light",
-            faction: p.faction,
+            fromFaction: p.fromFaction,
+            toFaction: p.toFaction,
+            phenomenon: p.phenomenon,
             timestamp: typeof p.timestamp === "number" ? p.timestamp : Date.now(),
           });
         }
@@ -581,6 +610,14 @@ export function useWeatherRoom({
     });
   }, []);
 
+  const broadcastEnsemblePing = useCallback((payload: EnsemblePingPayload) => {
+    void channelRef.current?.send({
+      type: "broadcast",
+      event: "ensemble_ping",
+      payload,
+    });
+  }, []);
+
   const broadcastResonance = useCallback(
     (payload: ResonanceBroadcastPayload) => {
       void channelRef.current?.send({
@@ -702,6 +739,7 @@ export function useWeatherRoom({
     userId,
     enqueueCast,
     broadcastEnsembleCast,
+    broadcastEnsemblePing,
     broadcastResonance,
     broadcastBattleStart,
     broadcastBattleCancel,

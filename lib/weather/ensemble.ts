@@ -1,17 +1,19 @@
 import type { Faction, WeatherDominant } from "@/lib/weather/types";
 
-export type PlayerGlyph = "circle" | "diamond" | "double" | "triangle" | "star" | "plus";
-
 export type InputComfortMode = "auto" | "touch" | "tilt" | "breath";
+
+export type PhenomenonKind =
+  | "sunshower_prism"
+  | "tyndall_rays"
+  | "thames_mist_duet"
+  | "unison_bloom";
 
 export interface PlayerIdentity {
   id: string;
-  glyph: PlayerGlyph;
-  glyphChar: string;
-  label: string;
   anchorX: number; // normalized 0.14..0.86
-  anchorY: number; // normalized 0.22..0.44
-  hueShift: number; // subtle monochrome-amber shift -6..+8
+  anchorY: number; // normalized 0.20..0.42
+  hueShift: number; // subtle warm light shift -6..+8
+  driftSeed: number;
   isCompanion?: boolean;
 }
 
@@ -21,46 +23,35 @@ export interface EnsembleCastPayload {
   intensity: number;
   anchorX: number;
   anchorY: number;
-  glyph: PlayerGlyph;
-  glyphChar: string;
-  label: string;
+  hueShift: number;
   inputMode: InputComfortMode;
   fromBottomBreath?: boolean;
   shakeDir?: number;
 }
 
+export interface EnsemblePingPayload {
+  userId: string;
+  anchorX: number;
+  anchorY: number;
+  faction: Faction;
+  hueShift: number;
+}
+
 export interface ResonanceBroadcastPayload {
   fromUserId: string;
-  fromLabel: string;
   toUserId: string;
-  toLabel: string;
-  faction: Faction;
+  fromFaction: Faction;
+  toFaction: Faction;
+  phenomenon: PhenomenonKind;
   timestamp: number;
 }
 
-const GLYPHS: Array<{ glyph: PlayerGlyph; char: string }> = [
-  { glyph: "circle", char: "○" },
-  { glyph: "diamond", char: "◇" },
-  { glyph: "double", char: "◎" },
-  { glyph: "triangle", char: "△" },
-  { glyph: "star", char: "✦" },
-  { glyph: "plus", char: "＋" },
-];
-
-const LONDON_CALLSIGNS = [
-  "Southbank",
-  "Greenwich",
-  "Bankside",
-  "Westminster",
-  "Soho",
-  "Battersea",
-  "Kew",
-  "Bloomsbury",
-  "Hampstead",
-  "Shoreditch",
-  "Vauxhall",
-  "Chelsea",
-];
+export interface PhenomenonMeta {
+  kind: PhenomenonKind;
+  title: string;
+  recipe: string;
+  whisper: string;
+}
 
 function hashString(str: string): number {
   let h = 2166136261;
@@ -72,48 +63,138 @@ function hashString(str: string): number {
 }
 
 /**
- * Deterministic personal sky anchor & minimalist glyph derived from anonymous userId.
- * Keeps every player spatially recognizable on the shared big screen without storing PII.
+ * Deterministic organic sky position & subtle warmth derived from anonymous userId.
+ * No faction badges or geometric team symbols — players recognize their light through
+ * 1:1 synchronous breathing, rising birth animation, and Call/Ping ripples.
  */
 export function getPlayerIdentity(userId: string): PlayerIdentity {
   const h = hashString(userId || "anon-london");
-  const h2 = hashString(`${userId}:y`);
-  const g = GLYPHS[h % GLYPHS.length];
-  const place = LONDON_CALLSIGNS[(h >>> 4) % LONDON_CALLSIGNS.length];
-
-  // Spread evenly across the sky above the London skyline (0.14 .. 0.86)
-  const anchorX = 0.14 + ((h % 1000) / 1000) * 0.72;
-  // Upper sky arc (0.21 .. 0.43), gently avoiding the very bottom of skyline
-  const anchorY = 0.21 + ((h2 % 1000) / 1000) * 0.22;
+  const h2 = hashString(`${userId}:sky`);
+  const anchorX = 0.15 + ((h % 1000) / 1000) * 0.7;
+  const anchorY = 0.2 + ((h2 % 1000) / 1000) * 0.21;
   const hueShift = ((h >>> 8) % 15) - 6; // -6 .. +8 deg
+  const driftSeed = ((h >>> 12) % 628) / 100;
 
   return {
     id: userId,
-    glyph: g.glyph,
-    glyphChar: g.char,
-    label: `${place} ${g.char}`,
     anchorX,
     anchorY,
     hueShift,
+    driftSeed,
   };
 }
 
 /**
- * Friendly virtual companion anchored cleanly across the sky from the local player
- * so solo visitors (e.g. testing alone at a desk) can experience Resonance Arcs.
+ * Virtual ensemble partner positioned across the Thames sky from the local player
+ * so solo visitors can experience emergent co-created phenomena.
  */
-export function getCompanionIdentity(localIdentity: PlayerIdentity): PlayerIdentity {
-  const companionX = localIdentity.anchorX < 0.5 ? 0.72 : 0.28;
-  const companionY = localIdentity.anchorY < 0.32 ? 0.36 : 0.25;
+export function getCompanionIdentity(
+  localIdentity: PlayerIdentity,
+): PlayerIdentity {
+  const companionX = localIdentity.anchorX < 0.5 ? 0.74 : 0.26;
+  const companionY = localIdentity.anchorY < 0.31 ? 0.35 : 0.24;
   return {
     id: "companion-thames",
-    glyph: "star",
-    glyphChar: "✦",
-    label: "Thames ✦",
     anchorX: companionX,
     anchorY: companionY,
     hueShift: 6,
+    driftSeed: 2.7,
     isCompanion: true,
+  };
+}
+
+/**
+ * Smart complementary element chooser for the solo Companion so one person
+ * can naturally experience Sunshower Prism, Tyndall God Rays, Silver Mist Duet,
+ * and Unison Bloom as they explore different voices.
+ */
+export function getCompanionResponseFaction(
+  playerFaction: Faction,
+  step: number,
+): Faction {
+  const others: Record<Faction, [Faction, Faction, Faction]> = {
+    sun: ["rain", "fog", "sun"],
+    rain: ["sun", "fog", "rain"],
+    fog: ["sun", "rain", "fog"],
+  };
+  return others[playerFaction][step % 3];
+}
+
+/**
+ * Resolves two players' weather elements into a co-created London sky phenomenon
+ * that neither player could create alone (for mixed elements) or a wide unison tide.
+ */
+export function resolvePhenomenon(
+  a: Faction,
+  b: Faction,
+  variantIndex = 0,
+): PhenomenonMeta {
+  const pair = [a, b].sort().join("+");
+
+  if (pair === "rain+sun") {
+    const whispers = [
+      "Sunshower. Someone brought rain, someone brought optimism.",
+      "A polite London rainbow — brewed from rain and stubborn sunlight.",
+      "Sunshower prism across the Thames. Very rare, don't blink.",
+    ];
+    return {
+      kind: "sunshower_prism",
+      title: "Sunshower Prism",
+      recipe: "Rain + Sun",
+      whisper: whispers[variantIndex % whispers.length],
+    };
+  }
+
+  if (pair === "fog+sun") {
+    const whispers = [
+      "Golden mist. The Shard is back, briefly, in cinema lighting.",
+      "Sunbeams cutting through Thames fog. Rather Tate Modern.",
+      "Crepuscular light in London mist — neither of you could make that alone.",
+    ];
+    return {
+      kind: "tyndall_rays",
+      title: "Golden Mist Rays",
+      recipe: "Sun + Fog",
+      whisper: whispers[variantIndex % whispers.length],
+    };
+  }
+
+  if (pair === "fog+rain") {
+    const whispers = [
+      "Silver drizzle & foghorn duet. Peak London romance.",
+      "Rain met Thames mist — the whole river just exhaled in harmony.",
+      "Silver veil over Bankside. Civilised, slightly damp.",
+    ];
+    return {
+      kind: "thames_mist_duet",
+      title: "Silver Mist Duet",
+      recipe: "Rain + Fog",
+      whisper: whispers[variantIndex % whispers.length],
+    };
+  }
+
+  // Same-element unison resonance
+  if (a === "rain") {
+    return {
+      kind: "unison_bloom",
+      title: "Unison Downpour",
+      recipe: "Rain + Rain",
+      whisper: "Synchronised downpour. At least nobody's pretending it's dry.",
+    };
+  }
+  if (a === "fog") {
+    return {
+      kind: "unison_bloom",
+      title: "Unison Mist",
+      recipe: "Fog + Fog",
+      whisper: "Double pea-souper. Intimate, if slightly unnavigable.",
+    };
+  }
+  return {
+    kind: "unison_bloom",
+    title: "Unison Warmth",
+    recipe: "Sun + Sun",
+    whisper: "Suspiciously radiant consensus. Don't tell the Met Office.",
   };
 }
 
@@ -127,62 +208,86 @@ export function getEnsembleCopy(
   dominant: WeatherDominant,
   tempC: number,
   condition: string,
-  resonanceCount: number,
+  phenomenonCount: number,
 ): EnsembleCopy {
   const resTag =
-    resonanceCount > 0
-      ? `${resonanceCount} shared ${resonanceCount === 1 ? "resonance" : "resonances"}`
-      : "Cooperative sky · no winners, just weather";
+    phenomenonCount > 0
+      ? `${phenomenonCount} co-created ${phenomenonCount === 1 ? "wonder" : "wonders"}`
+      : "Cooperative sky · combine voices to create phenomena";
 
   if (dominant === "idle") {
     return {
-      advisory: `ENSEMBLE MODE · ACTUAL LONDON ${tempC}°C, ${condition.toUpperCase()}`,
-      headline: "Quiet sky. Very polite.",
-      subline: `Actual London is ${tempC}°C and ${condition.toLowerCase()}. Tap, tilt, or breathe to join in.`,
+      advisory: `ENSEMBLE SKY · ACTUAL LONDON ${tempC}°C, ${condition.toUpperCase()}`,
+      headline: "Quiet sky. Waiting for the first light.",
+      subline: `Actual London is ${tempC}°C (${condition.toLowerCase()}). Touch the sky or join from a phone to play together.`,
     };
   }
   if (dominant === "rain") {
     return {
-      advisory: `ENSEMBLE MODE · ${resTag.toUpperCase()}`,
+      advisory: `ENSEMBLE SKY · ${resTag.toUpperCase()}`,
       headline: "Shared drizzle. Rather civilised.",
       subline:
-        "Nobody's winning — we're just collectively agreeing it's umbrella weather.",
+        "Add sunlight to spark a Sunshower Prism, or mist for a Thames Foghorn Duet.",
     };
   }
   if (dominant === "fog") {
     return {
-      advisory: `ENSEMBLE MODE · ${resTag.toUpperCase()}`,
+      advisory: `ENSEMBLE SKY · ${resTag.toUpperCase()}`,
       headline: "A polite London pea-souper.",
       subline:
-        "The Shard has left the chat, but everyone's lights can still find each other.",
+        "Meet the mist with sunlight for Golden God Rays, or rain for a Silver Duet.",
     };
   }
   if (dominant === "sun") {
     return {
-      advisory: `ENSEMBLE MODE · ${resTag.toUpperCase()}`,
+      advisory: `ENSEMBLE SKY · ${resTag.toUpperCase()}`,
       headline: "Suspiciously warm cooperation.",
-      subline: `Actual London is still ${tempC}°C (${condition.toLowerCase()}). We made a nicer one together.`,
+      subline: `Actual London is still ${tempC}°C (${condition.toLowerCase()}). Layer rain or fog to shift the light.`,
     };
   }
   return {
-    advisory: `ENSEMBLE MODE · ${resTag.toUpperCase()}`,
+    advisory: `ENSEMBLE SKY · ${resTag.toUpperCase()}`,
     headline: "Four seasons, zero arguments.",
     subline:
-      "Rain, fog, and sun layering like a very British chamber ensemble.",
+      "Rain, fog, and sun weaving together like a very British chamber ensemble.",
   };
 }
 
-const RESONANCE_WHISPERS = [
-  (partner: string) => `Resonated with ${partner} across the Thames.`,
-  (partner: string) => `${partner} echoed your light. Rather civilised.`,
-  (partner: string) => `Shared harmony with ${partner} — still grey outside, though.`,
-  (partner: string) => `Your sky crossed paths with ${partner}.`,
-];
-
-export function formatResonanceWhisper(partnerLabel: string, index: number): string {
-  const fn = RESONANCE_WHISPERS[index % RESONANCE_WHISPERS.length];
-  return fn(partnerLabel);
+export interface VoiceInstrumentMeta {
+  faction: Faction;
+  instrumentName: string;
+  shortLabel: string;
+  tagline: string;
+  gestureHint: string;
+  mixHint: string;
 }
+
+export const VOICE_INSTRUMENTS: Record<Faction, VoiceInstrumentMeta> = {
+  rain: {
+    faction: "rain",
+    instrumentName: "Rain Strings",
+    shortLabel: "Rain",
+    tagline: "Plucked drizzle filaments & river ripples",
+    gestureHint: "Stroke across the strings, tap lightly, or tilt softly",
+    mixHint: "Meets Sun → Sunshower Prism · Meets Fog → Silver Mist Duet",
+  },
+  fog: {
+    faction: "fog",
+    instrumentName: "Mist Chamber",
+    shortLabel: "Fog",
+    tagline: "Low Thames resonance & drifting cloud breath",
+    gestureHint: "Exhale softly, hum, or rest your finger in the chamber",
+    mixHint: "Meets Sun → Golden Mist Rays · Meets Rain → Silver Mist Duet",
+  },
+  sun: {
+    faction: "sun",
+    instrumentName: "Solar Bowl",
+    shortLabel: "Sun",
+    tagline: "Warm sodium-amber singing bowl harmonics",
+    gestureHint: "Press gently, trace slow circles, or tilt to pour light",
+    mixHint: "Meets Rain → Sunshower Prism · Meets Fog → Golden Mist Rays",
+  },
+};
 
 export const INPUT_COMFORT_OPTIONS: Array<{
   mode: InputComfortMode;
@@ -191,22 +296,22 @@ export const INPUT_COMFORT_OPTIONS: Array<{
 }> = [
   {
     mode: "auto",
-    label: "Auto",
-    shortHint: "Tap, hold, tilt, shake, or breathe — any gesture works.",
+    label: "Open Play",
+    shortHint: "Touch, hold, tilt, or breathe — play however feels natural.",
   },
   {
     mode: "touch",
-    label: "Touch / Hold",
-    shortHint: "Single tap or gentle press-and-hold, full equal weight.",
+    label: "Touch",
+    shortHint: "Single tap, gentle stroke, or quiet hold with full equal weight.",
   },
   {
     mode: "tilt",
-    label: "Gentle Tilt",
-    shortHint: "Tilt your phone softly to pour your chosen weather — no shaking.",
+    label: "Tilt",
+    shortHint: "Tilt your phone softly to pour your instrument into the sky.",
   },
   {
     mode: "breath",
-    label: "Breath / Hum",
-    shortHint: "Gentle exhale or soft hum drives whichever weather you choose.",
+    label: "Breath",
+    shortHint: "Gentle exhale or soft hum drives whichever instrument you hold.",
   },
 ];

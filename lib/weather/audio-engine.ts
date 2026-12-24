@@ -1,3 +1,4 @@
+import type { PhenomenonKind } from "@/lib/weather/ensemble";
 import type { DemoTuning } from "@/lib/weather/tuning";
 import type { Faction, WeatherShares } from "@/lib/weather/types";
 
@@ -818,10 +819,62 @@ export class MuseumAudioEngine {
   }
 
   /**
-   * Warm crystalline D-major9 / open-fifth chime triggered when two players' lights
-   * resonate across the sky in Cooperative Ensemble mode (Sky-inspired harmonic bloom).
+   * Pure Sky-inspired crystalline harmonic call when a player pings their own
+   * luminous node ("here I am in the sky").
    */
-  public triggerResonanceChime(panNorm = 0.5): void {
+  public triggerCallPing(panNorm = 0.5): void {
+    if (!this.ready || !this.ctx || !this.soundEnabled || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    let dest: AudioNode = this.sfxBus;
+    if (typeof ctx.createStereoPanner === "function") {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.7, Math.min(0.7, (panNorm - 0.5) * 1.25));
+      panner.connect(this.sfxBus);
+      if (this.reverbNode) {
+        const revSend = ctx.createGain();
+        revSend.gain.value = 0.6;
+        panner.connect(revSend);
+        revSend.connect(this.reverbNode);
+      }
+      dest = panner;
+    }
+
+    const partials: Array<[number, number, number]> = [
+      [NOTE.A5, 0.065, 1.05],
+      [NOTE.E6, 0.032, 0.72],
+    ];
+    partials.forEach(([freq, peak, dur], i) => {
+      const t0 = now + i * 0.04;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(peak, t0 + 0.025);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(env);
+      env.connect(dest);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.05);
+    });
+  }
+
+  /**
+   * Emergent co-created harmonic lock triggered when two players combine voices
+   * in Cooperative Ensemble mode. Each London phenomenon has its own musical timbre:
+   * - sunshower_prism (Rain + Sun): sparkling rising D-major9 prism harp arpeggio
+   * - tyndall_rays (Sun + Fog): lush Turbine-Hall cathedral fifth/ninth brass-pad swell
+   * - thames_mist_duet (Rain + Fog): warm low Thames horn fifth + silvery rain bell
+   * - unison_bloom (Same voice): wide open consonant chord lock
+   */
+  public triggerResonanceChime(
+    panNorm = 0.5,
+    kind: PhenomenonKind = "unison_bloom",
+  ): void {
     if (!this.ready || !this.ctx || !this.soundEnabled || !this.sfxBus) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
@@ -837,18 +890,116 @@ export class MuseumAudioEngine {
       panner.connect(this.sfxBus);
       if (this.reverbNode) {
         const revSend = ctx.createGain();
-        revSend.gain.value = 0.65;
+        revSend.gain.value = kind === "tyndall_rays" ? 0.85 : 0.7;
         panner.connect(revSend);
         revSend.connect(this.reverbNode);
       }
       dest = panner;
     }
 
-    // Lush open D-major9 shimmer (D5, A5, E6, Fs6) staggered gently like light crossing water
-    const notes = [NOTE.D5, NOTE.A5, NOTE.E6, NOTE.Fs6];
+    if (kind === "sunshower_prism") {
+      // Sparkling rising prismatic harp arpeggio (D5 -> Fs5 -> A5 -> E6 -> Fs6 -> A6)
+      const notes = [NOTE.D5, NOTE.Fs5, NOTE.A5, NOTE.E6, NOTE.Fs6, NOTE.A6];
+      notes.forEach((freq, idx) => {
+        const start = now + idx * 0.075;
+        const dur = 2.1 - idx * 0.14;
+        const osc = ctx.createOscillator();
+        osc.type = idx < 2 ? "sine" : "triangle";
+        osc.frequency.setValueAtTime(freq, start);
+
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, start);
+        env.gain.linearRampToValueAtTime(0.075 - idx * 0.008, start + 0.03);
+        env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+        osc.connect(env);
+        env.connect(dest);
+        osc.start(start);
+        osc.stop(start + dur + 0.06);
+      });
+      return;
+    }
+
+    if (kind === "tyndall_rays") {
+      // Slow warm cathedral light-shaft chord swell (D4, A4, E5, Fs5)
+      const notes = [NOTE.D4, NOTE.A4, NOTE.E5, NOTE.Fs5];
+      notes.forEach((freq, idx) => {
+        const start = now + idx * 0.05;
+        const dur = 3.2;
+        const osc = ctx.createOscillator();
+        osc.type = idx < 2 ? "triangle" : "sine";
+        osc.frequency.setValueAtTime(freq, start);
+
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.setValueAtTime(950 + idx * 320, start);
+        lp.frequency.exponentialRampToValueAtTime(1900, start + 0.9);
+        lp.frequency.exponentialRampToValueAtTime(650, start + dur);
+
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, start);
+        env.gain.linearRampToValueAtTime(0.065 - idx * 0.008, start + 0.55);
+        env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+        osc.connect(lp);
+        lp.connect(env);
+        env.connect(dest);
+        osc.start(start);
+        osc.stop(start + dur + 0.08);
+      });
+      return;
+    }
+
+    if (kind === "thames_mist_duet") {
+      // Low warm Thames foghorn fifth (D3, A3) + silvery rain harmonics (A5, E6)
+      const bass = [NOTE.D3, NOTE.A3];
+      bass.forEach((freq, idx) => {
+        const start = now + idx * 0.08;
+        const dur = 2.8;
+        const osc = ctx.createOscillator();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, start);
+
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.setValueAtTime(420, start);
+
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, start);
+        env.gain.linearRampToValueAtTime(0.08 - idx * 0.015, start + 0.32);
+        env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+        osc.connect(lp);
+        lp.connect(env);
+        env.connect(dest);
+        osc.start(start);
+        osc.stop(start + dur + 0.08);
+      });
+
+      const bells = [NOTE.A5, NOTE.E6, NOTE.D6];
+      bells.forEach((freq, idx) => {
+        const start = now + 0.16 + idx * 0.11;
+        const dur = 1.7;
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, start);
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, start);
+        env.gain.linearRampToValueAtTime(0.048, start + 0.025);
+        env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+        osc.connect(env);
+        env.connect(dest);
+        osc.start(start);
+        osc.stop(start + dur + 0.06);
+      });
+      return;
+    }
+
+    // unison_bloom: lush open D-major9 shimmer (D5, A5, D6, E6)
+    const notes = [NOTE.D5, NOTE.A5, NOTE.D6, NOTE.E6];
     notes.forEach((freq, idx) => {
       const start = now + idx * 0.065;
-      const dur = 1.9 - idx * 0.15;
+      const dur = 2.1 - idx * 0.14;
 
       const osc = ctx.createOscillator();
       osc.type = idx < 2 ? "sine" : "triangle";
@@ -856,7 +1007,7 @@ export class MuseumAudioEngine {
 
       const env = ctx.createGain();
       env.gain.setValueAtTime(0.0001, start);
-      env.gain.linearRampToValueAtTime(0.085 - idx * 0.012, start + 0.045);
+      env.gain.linearRampToValueAtTime(0.08 - idx * 0.011, start + 0.05);
       env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
 
       osc.connect(env);

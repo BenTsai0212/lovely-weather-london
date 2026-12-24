@@ -7,32 +7,42 @@ import {
   type LondonSceneHandle,
   type SpawnCastOpts,
 } from "@/components/weather/london-canvas";
+import {
+  PocketInstrument,
+  type ActivePhenomenonBanner,
+} from "@/components/weather/pocket-instrument";
 import { StageQrCode } from "@/components/weather/stage-qr-code";
 import { MuseumAudioEngine } from "@/lib/weather/audio-engine";
 import { formatGmtClock } from "@/lib/weather/copy";
 import {
   INPUT_COMFORT_OPTIONS,
-  formatResonanceWhisper,
+  VOICE_INSTRUMENTS,
   getCompanionIdentity,
+  getCompanionResponseFaction,
   getEnsembleCopy,
   getPlayerIdentity,
+  resolvePhenomenon,
   type EnsembleCastPayload,
+  type EnsemblePingPayload,
   type InputComfortMode,
   type PlayerIdentity,
   type ResonanceBroadcastPayload,
 } from "@/lib/weather/ensemble";
-import { DEFAULT_DEMO_TUNING, cloneTuning, type DemoTuning } from "@/lib/weather/tuning";
+import {
+  DEFAULT_DEMO_TUNING,
+  cloneTuning,
+  type DemoTuning,
+} from "@/lib/weather/tuning";
 import { useRealLondonWeather } from "@/lib/weather/use-real-london-weather";
 import { useWeatherRoom } from "@/lib/weather/use-weather-room";
 import { useWeatherSensors } from "@/lib/weather/use-weather-sensors";
 import type { Faction, WeatherDominant } from "@/lib/weather/types";
 
 const FALLBACK_ORIGIN = "https://lovely-weather-london.vercel.app";
-const RESONANCE_WINDOW_MS = 2200;
+const RESONANCE_WINDOW_MS = 2600;
 
 interface RecentPlayerCast {
   userId: string;
-  label: string;
   anchorX: number;
   anchorY: number;
   faction: Faction;
@@ -40,7 +50,10 @@ interface RecentPlayerCast {
 }
 
 function triggerHaptic(pattern: number | number[]) {
-  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+  if (
+    typeof navigator !== "undefined" &&
+    typeof navigator.vibrate === "function"
+  ) {
     try {
       navigator.vibrate(pattern);
     } catch {
@@ -61,9 +74,12 @@ export function EnsembleStage() {
   const [companionEnabled, setCompanionEnabled] = useState(true);
   const [notesOpen, setNotesOpen] = useState(false);
 
-  const [resonanceCount, setResonanceCount] = useState(0);
-  const [whisper, setWhisper] = useState<string>("");
-  const [selfCastGlow, setSelfCastGlow] = useState(false);
+  const [phenomenonCount, setPhenomenonCount] = useState(0);
+  const [activePhenomenon, setActivePhenomenon] =
+    useState<ActivePhenomenonBanner | null>(null);
+  const [hasBornLight, setHasBornLight] = useState(false);
+  const [selfPulseTick, setSelfPulseTick] = useState(0);
+  const [breathLevel, setBreathLevel] = useState(0);
   const [holdActive, setHoldActive] = useState(false);
   const [displayedDominant, setDisplayedDominant] =
     useState<WeatherDominant>("idle");
@@ -91,10 +107,11 @@ export function EnsembleStage() {
   const recentPlayerCastsRef = useRef<RecentPlayerCast[]>([]);
   const lastResonancePairAtRef = useRef<Map<string, number>>(new Map());
   const companionTimerRef = useRef<number | null>(null);
-  const whisperTimerRef = useRef<number | null>(null);
-  const selfGlowTimerRef = useRef<number | null>(null);
+  const companionStepRef = useRef(0);
+  const phenBannerTimerRef = useRef<number | null>(null);
+  const breathDecayTimerRef = useRef<number | null>(null);
   const holdIntervalRef = useRef<number | null>(null);
-  const resonanceCounterRef = useRef(0);
+  const phenomenonCounterRef = useRef(0);
 
   const pointerRef = useRef({
     down: false,
@@ -114,13 +131,18 @@ export function EnsembleStage() {
     return arr.length;
   }, []);
 
-  const showWhisper = useCallback((msg: string, ms = 3600) => {
-    setWhisper(msg);
-    if (whisperTimerRef.current) window.clearTimeout(whisperTimerRef.current);
-    whisperTimerRef.current = window.setTimeout(() => {
-      setWhisper("");
-    }, ms);
-  }, []);
+  const showPhenomenonBanner = useCallback(
+    (banner: ActivePhenomenonBanner, ms = 4800) => {
+      setActivePhenomenon(banner);
+      if (phenBannerTimerRef.current) {
+        window.clearTimeout(phenBannerTimerRef.current);
+      }
+      phenBannerTimerRef.current = window.setTimeout(() => {
+        setActivePhenomenon(null);
+      }, ms);
+    },
+    [],
+  );
 
   // Init query params & Web Audio engine
   useEffect(() => {
@@ -154,8 +176,12 @@ export function EnsembleStage() {
     return () => {
       window.clearInterval(clockIv);
       if (companionTimerRef.current) window.clearTimeout(companionTimerRef.current);
-      if (whisperTimerRef.current) window.clearTimeout(whisperTimerRef.current);
-      if (selfGlowTimerRef.current) window.clearTimeout(selfGlowTimerRef.current);
+      if (phenBannerTimerRef.current) {
+        window.clearTimeout(phenBannerTimerRef.current);
+      }
+      if (breathDecayTimerRef.current) {
+        window.clearTimeout(breathDecayTimerRef.current);
+      }
       if (holdIntervalRef.current) window.clearInterval(holdIntervalRef.current);
       engine.dispose();
       audioRef.current = null;
@@ -164,7 +190,7 @@ export function EnsembleStage() {
 
   const { realWeather } = useRealLondonWeather();
 
-  // Compute deterministic personal sky anchor (updates cleanly once anonymous auth resolves)
+  // Compute deterministic organic sky coordinates (updates cleanly once anonymous auth resolves)
   const effectiveUserIdRef = useRef<string>(fallbackId);
   const [resolvedUserId, setResolvedUserId] = useState<string>(fallbackId);
 
@@ -184,10 +210,9 @@ export function EnsembleStage() {
 
   const playerMeta = useMemo(
     () => ({
-      glyph: selfIdentity.glyph,
-      label: selfIdentity.label,
       anchorX: selfIdentity.anchorX,
       anchorY: selfIdentity.anchorY,
+      hueShift: selfIdentity.hueShift,
     }),
     [selfIdentity],
   );
@@ -197,12 +222,11 @@ export function EnsembleStage() {
     ((payload: ResonanceBroadcastPayload) => void) | null
   >(null);
 
-  // Detect Cooperative Resonance between any two distinct players within 2.2s
-  const checkAndTriggerResonance = useCallback(
+  // Detect Emergent Co-Created London Weather Phenomena between any two players within 2.6s
+  const checkAndTriggerPhenomenon = useCallback(
     (incoming: RecentPlayerCast) => {
       const now = incoming.at;
       const list = recentPlayerCastsRef.current;
-      // Keep only casts within window
       const active = list.filter((item) => now - item.at <= RESONANCE_WINDOW_MS);
 
       // Find the most recent cast from a DIFFERENT player
@@ -217,54 +241,63 @@ export function EnsembleStage() {
 
       const pairKey = [incoming.userId, partner.userId].sort().join("::");
       const lastPairAt = lastResonancePairAtRef.current.get(pairKey) ?? 0;
-      if (now - lastPairAt < 1300) return;
+      if (now - lastPairAt < 1600) return;
       lastResonancePairAtRef.current.set(pairKey, now);
 
-      // 1. Visual Golden Resonance Arc connecting both players' sky anchors!
-      sceneRef.current?.spawnResonanceArc(
-        { xNorm: partner.anchorX, yNorm: partner.anchorY },
-        { xNorm: incoming.anchorX, yNorm: incoming.anchorY },
-        incoming.faction,
+      phenomenonCounterRef.current += 1;
+      const idx = phenomenonCounterRef.current;
+      setPhenomenonCount(idx);
+
+      const meta = resolvePhenomenon(partner.faction, incoming.faction, idx);
+
+      // 1. Visual Emergent Phenomenon (Sunshower Prism / Tyndall God Rays / Silver Mist Duet / Unison Tide)
+      sceneRef.current?.spawnPhenomenon(
+        {
+          xNorm: partner.anchorX,
+          yNorm: partner.anchorY,
+          faction: partner.faction,
+        },
+        {
+          xNorm: incoming.anchorX,
+          yNorm: incoming.anchorY,
+          faction: incoming.faction,
+        },
+        meta.kind,
       );
 
-      // 2. Warm Sky-inspired harmonic resonance chime on big screen
+      // 2. Phenomenon-specific harmonic lock on Master screen
       const midPan = (partner.anchorX + incoming.anchorX) * 0.5;
-      audioRef.current?.triggerResonanceChime(midPan);
+      audioRef.current?.triggerResonanceChime(midPan, meta.kind);
 
-      resonanceCounterRef.current += 1;
-      const idx = resonanceCounterRef.current;
-      setResonanceCount(idx);
-
-      // 3. Feedback if local user is part of this resonance
+      // 3. Tactile + poetic co-creation banner
       const myId = effectiveUserIdRef.current;
       if (incoming.userId === myId || partner.userId === myId) {
-        const otherLabel =
-          incoming.userId === myId ? partner.label : incoming.label;
-        triggerHaptic([22, 65, 28]);
-        showWhisper(formatResonanceWhisper(otherLabel, idx), 4000);
-      } else {
-        showWhisper(
-          `${partner.label} & ${incoming.label} resonated across the sky.`,
-          3200,
-        );
+        triggerHaptic([24, 65, 30]);
       }
+      showPhenomenonBanner({
+        kind: meta.kind,
+        title: meta.title,
+        recipe: meta.recipe,
+        whisper: meta.whisper,
+        at: now,
+      });
 
-      // 4. Broadcast resonance back to phones so both players feel the heartbeat echo
+      // 4. Broadcast co-created phenomenon to all Slave phones so participating instruments glow & vibrate
       if (!isPhoneStageRef.current) {
         broadcastResonanceRef.current?.({
           fromUserId: partner.userId,
-          fromLabel: partner.label,
           toUserId: incoming.userId,
-          toLabel: incoming.label,
-          faction: incoming.faction,
+          fromFaction: partner.faction,
+          toFaction: incoming.faction,
+          phenomenon: meta.kind,
           timestamp: now,
         });
       }
     },
-    [showWhisper],
+    [showPhenomenonBanner],
   );
 
-  // Incoming realtime Ensemble broadcast cast (sub-100ms, anchored to that player's sky star!)
+  // Incoming realtime Ensemble broadcast cast (sub-100ms, anchored to that player's organic light!)
   const handleEnsembleCast = useCallback(
     (payload: EnsembleCastPayload) => {
       recentCastTimesRef.current.push(Date.now());
@@ -273,13 +306,12 @@ export function EnsembleStage() {
         height: 800,
       };
 
-      // Light up that remote player's exact Personal Sky Anchor!
+      // Light up (or birth!) that remote player's organic Luminous Node on Master
       sceneRef.current?.upsertSkyAnchor({
         id: payload.userId,
         xNorm: payload.anchorX,
         yNorm: payload.anchorY,
-        glyph: payload.glyph,
-        label: payload.label,
+        hueShift: payload.hueShift,
         faction: payload.faction,
         pulse: 1.0,
         isSelf: false,
@@ -305,12 +337,12 @@ export function EnsembleStage() {
       );
 
       const engine = audioRef.current;
-      if (engine?.ready && engine.soundEnabled) {
+      if (engine?.ready && engine.soundEnabled && vividMaster) {
         engine.playCastSfx(
           payload.faction,
           payload.anchorX,
           getRecentCastDensity(),
-          vividMaster,
+          true,
           {
             fromBottomBreath: payload.fromBottomBreath,
             shakeDir: payload.shakeDir,
@@ -318,35 +350,65 @@ export function EnsembleStage() {
         );
       }
 
-      checkAndTriggerResonance({
-        userId: payload.userId,
-        label: payload.label,
-        anchorX: payload.anchorX,
-        anchorY: payload.anchorY,
-        faction: payload.faction,
-        at: Date.now(),
-      });
+      if (vividMaster) {
+        checkAndTriggerPhenomenon({
+          userId: payload.userId,
+          anchorX: payload.anchorX,
+          anchorY: payload.anchorY,
+          faction: payload.faction,
+          at: Date.now(),
+        });
+      }
     },
-    [checkAndTriggerResonance, getRecentCastDensity],
+    [checkAndTriggerPhenomenon, getRecentCastDensity],
   );
 
-  // Phone receives resonance confirmation broadcast from Master screen
+  // Incoming 1:1 Call / Ping beacon from a Slave phone ("flash my light in the big sky!")
+  const handleEnsemblePing = useCallback((payload: EnsemblePingPayload) => {
+    if (isPhoneStageRef.current) return;
+    sceneRef.current?.upsertSkyAnchor({
+      id: payload.userId,
+      xNorm: payload.anchorX,
+      yNorm: payload.anchorY,
+      hueShift: payload.hueShift,
+      faction: payload.faction,
+      pulse: 1.0,
+      ping: true,
+      isSelf: false,
+    });
+    const engine = audioRef.current;
+    if (engine?.ready && engine.soundEnabled) {
+      engine.triggerCallPing(payload.anchorX);
+    }
+  }, []);
+
+  // Slave phone receives co-created phenomenon confirmation from Master screen
   const handleResonanceBroadcast = useCallback(
     (payload: ResonanceBroadcastPayload) => {
       const myId = effectiveUserIdRef.current;
       if (payload.fromUserId === myId || payload.toUserId === myId) {
-        const partnerLabel =
-          payload.fromUserId === myId ? payload.toLabel : payload.fromLabel;
-        resonanceCounterRef.current += 1;
-        setResonanceCount(resonanceCounterRef.current);
-        triggerHaptic([22, 65, 28]);
-        showWhisper(
-          formatResonanceWhisper(partnerLabel, resonanceCounterRef.current),
-          4000,
+        phenomenonCounterRef.current += 1;
+        const idx = phenomenonCounterRef.current;
+        setPhenomenonCount(idx);
+        const meta = resolvePhenomenon(
+          payload.fromFaction,
+          payload.toFaction,
+          idx,
         );
+        triggerHaptic([24, 65, 30]);
+        if (audioRef.current?.ready && audioRef.current.soundEnabled) {
+          audioRef.current.triggerResonanceChime(0.5, meta.kind);
+        }
+        showPhenomenonBanner({
+          kind: meta.kind,
+          title: meta.title,
+          recipe: meta.recipe,
+          whisper: meta.whisper,
+          at: Date.now(),
+        });
       }
     },
-    [showWhisper],
+    [showPhenomenonBanner],
   );
 
   const room = useWeatherRoom({
@@ -355,6 +417,7 @@ export function EnsembleStage() {
     channelName: "london-weather-ensemble",
     playerMeta,
     onEnsembleCast: handleEnsembleCast,
+    onEnsemblePing: handleEnsemblePing,
     onResonance: handleResonanceBroadcast,
   });
 
@@ -368,39 +431,8 @@ export function EnsembleStage() {
     }
   }, [room.userId, resolvedUserId]);
 
-  // Keep self, present players, and optional virtual Companion anchored gently in the sky
-  useEffect(() => {
-    const scene = sceneRef.current;
-    if (!scene) return;
-    scene.upsertSkyAnchor({
-      id: selfIdentity.id,
-      xNorm: selfIdentity.anchorX,
-      yNorm: selfIdentity.anchorY,
-      glyph: selfIdentity.glyph,
-      label: selfIdentity.label,
-      faction,
-      pulse: 0.25,
-      isSelf: true,
-    });
-  }, [selfIdentity, faction]);
-
-  useEffect(() => {
-    const scene = sceneRef.current;
-    if (!scene) return;
-    for (const p of room.presentPlayers) {
-      if (p.userId === resolvedUserId) continue;
-      const fallback = getPlayerIdentity(p.userId);
-      scene.upsertSkyAnchor({
-        id: p.userId,
-        xNorm: p.anchorX ?? fallback.anchorX,
-        yNorm: p.anchorY ?? fallback.anchorY,
-        glyph: p.glyph ?? fallback.glyph,
-        label: p.label ?? fallback.label,
-        isSelf: false,
-      });
-    }
-  }, [room.presentPlayers, resolvedUserId]);
-
+  // Note: Self light only rises into the sky via Birth Ritual on first play/ping!
+  // Only Companion gently waits across the Thames when solo Companion mode is enabled on Master.
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -409,10 +441,9 @@ export function EnsembleStage() {
         id: companionIdentity.id,
         xNorm: companionIdentity.anchorX,
         yNorm: companionIdentity.anchorY,
-        glyph: companionIdentity.glyph,
-        label: companionIdentity.label,
+        hueShift: companionIdentity.hueShift,
         faction: "sun",
-        pulse: 0.22,
+        pulse: 0.2,
         isCompanion: true,
       });
     } else {
@@ -420,7 +451,7 @@ export function EnsembleStage() {
     }
   }, [companionEnabled, isPhoneStage, companionIdentity]);
 
-  // Smooth copy crossfade
+  // Smooth copy crossfade on Master
   useEffect(() => {
     if (room.dominant === displayedDominant) return;
     setCopyFading(true);
@@ -437,12 +468,12 @@ export function EnsembleStage() {
         displayedDominant,
         realWeather.tempC,
         realWeather.condition,
-        resonanceCount,
+        phenomenonCount,
       ),
-    [displayedDominant, realWeather.tempC, realWeather.condition, resonanceCount],
+    [displayedDominant, realWeather.tempC, realWeather.condition, phenomenonCount],
   );
 
-  // Schedule friendly virtual Companion answer (~0.75s-1.15s later) when testing solo
+  // Schedule smart complementary virtual Companion answer (~0.75s later) when testing solo
   const scheduleCompanionEcho = useCallback(
     (playerFaction: Faction) => {
       if (!companionEnabledRef.current || isPhoneStageRef.current) return;
@@ -451,14 +482,13 @@ export function EnsembleStage() {
       }
 
       const comp = companionIdentityRef.current;
-      // Pick a complementary or matching weather voice
-      const voices: Faction[] = ["rain", "fog", "sun"];
-      const replyFaction =
-        Math.random() < 0.45
-          ? playerFaction
-          : voices[(voices.indexOf(playerFaction) + 1) % voices.length];
+      const replyFaction = getCompanionResponseFaction(
+        playerFaction,
+        companionStepRef.current,
+      );
+      companionStepRef.current += 1;
 
-      const delay = 680 + Math.random() * 420;
+      const delay = 660 + Math.random() * 320;
       companionTimerRef.current = window.setTimeout(() => {
         const dims = sceneRef.current?.getDimensions() ?? {
           width: 1200,
@@ -468,8 +498,7 @@ export function EnsembleStage() {
           id: comp.id,
           xNorm: comp.anchorX,
           yNorm: comp.anchorY,
-          glyph: comp.glyph,
-          label: comp.label,
+          hueShift: comp.hueShift,
           faction: replyFaction,
           pulse: 1.0,
           isCompanion: true,
@@ -491,9 +520,8 @@ export function EnsembleStage() {
             true,
           );
         }
-        checkAndTriggerResonance({
+        checkAndTriggerPhenomenon({
           userId: comp.id,
-          label: comp.label,
           anchorX: comp.anchorX,
           anchorY: comp.anchorY,
           faction: replyFaction,
@@ -501,48 +529,80 @@ export function EnsembleStage() {
         });
       }, delay);
     },
-    [checkAndTriggerResonance, getRecentCastDensity],
+    [checkAndTriggerPhenomenon, getRecentCastDensity],
   );
 
-  // Local Ensemble cast (always radiates cleanly from YOUR personal sky anchor!)
-  const registerEnsembleCast = useCallback(
-    (f: Faction, weight = 1.15, opts: SpawnCastOpts = {}) => {
-      // Effort-fairness floor: even the gentlest tap/tilt/breath lands with clear presence (>= 1.05)
-      const fairWeight = Math.max(1.05, Math.min(2.2, weight));
-      recentCastTimesRef.current.push(Date.now());
+  // 1:1 Self-Locator Call / Ping ("flash my light in the big sky!")
+  const handleCallPing = useCallback(() => {
+    const me = selfIdentityRef.current;
+    setHasBornLight(true);
+    setSelfPulseTick((n) => n + 1);
+    triggerHaptic([14, 45, 14]);
 
-      const me = selfIdentityRef.current;
-      const dims = sceneRef.current?.getDimensions() ?? {
-        width: window.innerWidth,
-        height: window.innerHeight,
-      };
-      const ax = me.anchorX * dims.width;
-      const ay = me.anchorY * dims.height;
-
-      // Pulse own sky anchor & bloom weather right from YOUR light!
+    if (!isPhoneStageRef.current) {
       sceneRef.current?.upsertSkyAnchor({
         id: me.id,
         xNorm: me.anchorX,
         yNorm: me.anchorY,
-        glyph: me.glyph,
-        label: me.label,
-        faction: f,
+        hueShift: me.hueShift,
+        faction: factionRef.current,
         pulse: 1.0,
+        ping: true,
         isSelf: true,
       });
+    }
 
-      sceneRef.current?.spawnCastVisual(f, ax, ay, fairWeight, true, {
-        ...opts,
-        intensity: fairWeight,
-      });
+    const engine = audioRef.current;
+    if (engine && engine.soundEnabled) {
+      if (!engine.ready) engine.setEnabled(true);
+      engine.triggerCallPing(me.anchorX);
+    }
 
-      // Clear personal haptic + subtle header glow confirmation (Competence!)
+    room.broadcastEnsemblePing({
+      userId: me.id,
+      anchorX: me.anchorX,
+      anchorY: me.anchorY,
+      faction: factionRef.current,
+      hueShift: me.hueShift,
+    });
+  }, [room]);
+
+  // Local Ensemble play gesture (radiates cleanly from YOUR organic light!)
+  const registerEnsembleCast = useCallback(
+    (f: Faction, weight = 1.15, opts: SpawnCastOpts = {}) => {
+      // Effort-fairness floor: gentle touch, wrist tilt, or soft breath carry equal expressive weight
+      const fairWeight = Math.max(1.05, Math.min(2.2, weight));
+      recentCastTimesRef.current.push(Date.now());
+      setHasBornLight(true);
+      setSelfPulseTick((n) => n + 1);
+
+      const me = selfIdentityRef.current;
+
+      if (!isPhoneStageRef.current) {
+        const dims = sceneRef.current?.getDimensions() ?? {
+          width: window.innerWidth,
+          height: window.innerHeight,
+        };
+        const ax = me.anchorX * dims.width;
+        const ay = me.anchorY * dims.height;
+
+        sceneRef.current?.upsertSkyAnchor({
+          id: me.id,
+          xNorm: me.anchorX,
+          yNorm: me.anchorY,
+          hueShift: me.hueShift,
+          faction: f,
+          pulse: 1.0,
+          isSelf: true,
+        });
+
+        sceneRef.current?.spawnCastVisual(f, ax, ay, fairWeight, true, {
+          ...opts,
+          intensity: fairWeight,
+        });
+      }
+
       triggerHaptic(16);
-      setSelfCastGlow(true);
-      if (selfGlowTimerRef.current) window.clearTimeout(selfGlowTimerRef.current);
-      selfGlowTimerRef.current = window.setTimeout(() => {
-        setSelfCastGlow(false);
-      }, 450);
 
       const engine = audioRef.current;
       if (engine?.ready && engine.soundEnabled) {
@@ -553,7 +613,6 @@ export function EnsembleStage() {
         });
       }
 
-      // Persist vote to Postgres 60s window + send sub-100ms anchored Ensemble broadcast
       room.enqueueCast(f, Math.max(1, Math.round(fairWeight)));
       room.broadcastEnsembleCast({
         userId: me.id,
@@ -561,29 +620,32 @@ export function EnsembleStage() {
         intensity: fairWeight,
         anchorX: me.anchorX,
         anchorY: me.anchorY,
-        glyph: me.glyph,
-        glyphChar: me.glyphChar,
-        label: me.label,
+        hueShift: me.hueShift,
         inputMode: inputModeRef.current,
         fromBottomBreath: opts.fromBottomBreath,
         shakeDir: opts.shakeDir,
       });
 
-      // Check resonance with other active players & optionally let Companion answer
-      checkAndTriggerResonance({
-        userId: me.id,
-        label: me.label,
-        anchorX: me.anchorX,
-        anchorY: me.anchorY,
-        faction: f,
-        at: Date.now(),
-      });
-      scheduleCompanionEcho(f);
+      if (!isPhoneStageRef.current) {
+        checkAndTriggerPhenomenon({
+          userId: me.id,
+          anchorX: me.anchorX,
+          anchorY: me.anchorY,
+          faction: f,
+          at: Date.now(),
+        });
+        scheduleCompanionEcho(f);
+      }
     },
-    [checkAndTriggerResonance, getRecentCastDensity, room, scheduleCompanionEcho],
+    [
+      checkAndTriggerPhenomenon,
+      getRecentCastDensity,
+      room,
+      scheduleCompanionEcho,
+    ],
   );
 
-  // Accessible Decoupled Sensors (Shake / Gentle Tilt / Soft Breath)
+  // Inclusive Decoupled Sensors (Shake / Gentle Tilt / Soft Breath)
   const sensors = useWeatherSensors({
     enabled: true,
     softBreathMode: inputMode === "breath",
@@ -617,7 +679,14 @@ export function EnsembleStage() {
       (strength: number) => {
         const mode = inputModeRef.current;
         if (mode === "touch" || mode === "tilt") return;
-        // In explicit Breath comfort mode, breath drives WHICHEVER weather you chose!
+        const clampedBreath = Math.min(1, Math.max(0.28, strength * 0.65));
+        setBreathLevel(clampedBreath);
+        if (breathDecayTimerRef.current) {
+          window.clearTimeout(breathDecayTimerRef.current);
+        }
+        breathDecayTimerRef.current = window.setTimeout(() => {
+          setBreathLevel(0);
+        }, 420);
         const targetFaction = mode === "breath" ? factionRef.current : "fog";
         registerEnsembleCast(targetFaction, 1.15 + strength * 0.25, {
           fromBottomBreath: targetFaction === "fog",
@@ -627,438 +696,433 @@ export function EnsembleStage() {
     ),
   });
 
-  // Selecting Comfort Input cleanly prompts needed sensor permission when chosen
+  const handleToggleSound = useCallback(() => {
+    const engine = audioRef.current;
+    if (!engine) return;
+    const next = !soundEnabled;
+    engine.setEnabled(next);
+    setSoundEnabled(next);
+  }, [soundEnabled]);
+
   const handleSelectInputMode = useCallback(
     (mode: InputComfortMode) => {
       setInputMode(mode);
-      if (mode === "tilt" && sensors.motionStatus !== "active") {
+      if (mode === "tilt" && sensors.motionStatus === "idle") {
         void sensors.toggleMotionSensor();
-      } else if (
-        mode === "breath" &&
-        sensors.micStatus !== "active" &&
-        sensors.micStatus !== "calibrating"
-      ) {
+      } else if (mode === "breath" && sensors.micStatus === "idle") {
         void sensors.toggleMicSensor();
       }
     },
     [sensors],
   );
 
-  // Unlock sound smoothly on first interaction
-  const unlockSoundOnFirstInteraction = useCallback(() => {
-    const engine = audioRef.current;
-    if (!engine) return;
-    if (!engine.ready) engine.init();
-    if (!engine.audioUnlocked) {
-      engine.setEnabled(true);
-      setSoundEnabled(true);
-    }
-  }, []);
+  // Canvas pointer interaction on Master screen (desktop / solo showcase)
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const p = pointerRef.current;
+    p.down = true;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    p.lastX = e.clientX;
+    p.lastY = e.clientY;
+    p.rubDist = 0;
+    p.lastCastSent = performance.now();
+    p.holdNextCast = performance.now() + 480;
+    sceneRef.current?.setPointerState(true, e.clientX, e.clientY, faction);
+    registerEnsembleCast(faction, 1.15);
+  };
 
-  const handleToggleSound = useCallback(() => {
-    const engine = audioRef.current;
-    if (!engine) return;
-    if (!engine.ready) engine.init();
-    const next = !soundEnabled;
-    engine.setEnabled(next);
-    setSoundEnabled(next);
-  }, [soundEnabled]);
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const p = pointerRef.current;
+    if (!p.down) return;
+    const dx = e.clientX - p.lastX;
+    const dy = e.clientY - p.lastY;
+    p.lastX = e.clientX;
+    p.lastY = e.clientY;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    p.rubDist += Math.hypot(dx, dy);
+    sceneRef.current?.setPointerState(true, e.clientX, e.clientY, faction);
 
-  // Continuous hold loop for Canvas or Accessible Hold Pad (Touch/Hold Autonomy!)
-  useEffect(() => {
-    const iv = window.setInterval(() => {
-      const p = pointerRef.current;
-      if (!p.down) return;
-      const now = performance.now();
-      if (now >= p.holdNextCast) {
-        p.holdNextCast = now + 520;
-        registerEnsembleCast(factionRef.current, 1.15);
-      }
-    }, 80);
-    return () => window.clearInterval(iv);
-  }, [registerEnsembleCast]);
-
-  const handleCanvasPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLCanvasElement>) => {
-      unlockSoundOnFirstInteraction();
-      const p = pointerRef.current;
-      p.down = true;
-      p.x = e.clientX;
-      p.y = e.clientY;
-      p.lastX = e.clientX;
-      p.lastY = e.clientY;
+    const now = performance.now();
+    if (p.rubDist > 68 && now - p.lastCastSent > 240) {
       p.rubDist = 0;
-      p.holdNextCast = performance.now() + 480;
-      p.lastCastSent = performance.now();
-      sceneRef.current?.setPointerState(true, e.clientX, e.clientY, factionRef.current);
-      registerEnsembleCast(factionRef.current, 1.2);
-    },
-    [registerEnsembleCast, unlockSoundOnFirstInteraction],
-  );
+      p.lastCastSent = now;
+      if (faction === "sun") sceneRef.current?.addSunFriction(0.18);
+      registerEnsembleCast(faction, 1.15);
+    }
+  };
 
-  const handleCanvasPointerMove = useCallback(
-    (e: React.PointerEvent<HTMLCanvasElement>) => {
-      const p = pointerRef.current;
-      if (!p.down) return;
-      const dx = e.clientX - p.lastX;
-      const dy = e.clientY - p.lastY;
-      p.lastX = e.clientX;
-      p.lastY = e.clientY;
-      p.x = e.clientX;
-      p.y = e.clientY;
-      sceneRef.current?.setPointerState(true, e.clientX, e.clientY, factionRef.current);
-
-      if (factionRef.current === "sun") {
-        const dist = Math.hypot(dx, dy);
-        p.rubDist += dist;
-        sceneRef.current?.addSunFriction(dist * 0.0022);
-        const now = performance.now();
-        if (p.rubDist > 75 && now - p.lastCastSent > 340) {
-          p.rubDist = 0;
-          p.lastCastSent = now;
-          registerEnsembleCast("sun", 1.25);
-        }
-      }
-    },
-    [registerEnsembleCast],
-  );
-
-  const handleCanvasPointerEnd = useCallback(() => {
+  const handleCanvasPointerUp = () => {
     pointerRef.current.down = false;
-    sceneRef.current?.setPointerState(false, 0, 0, factionRef.current);
-  }, []);
+    sceneRef.current?.setPointerState(false, 0, 0, faction);
+  };
 
-  // Dedicated Accessible Tap/Hold Pad handlers (great for mobile & single-switch/touch users)
-  const startHoldPad = useCallback(() => {
-    unlockSoundOnFirstInteraction();
+  // Dedicated Hold-to-Play button on Master bottom bar
+  const startHoldCast = () => {
     setHoldActive(true);
-    registerEnsembleCast(factionRef.current, 1.25);
+    registerEnsembleCast(factionRef.current, 1.2);
     if (holdIntervalRef.current) window.clearInterval(holdIntervalRef.current);
     holdIntervalRef.current = window.setInterval(() => {
-      registerEnsembleCast(factionRef.current, 1.15);
-    }, 560);
-  }, [registerEnsembleCast, unlockSoundOnFirstInteraction]);
+      registerEnsembleCast(factionRef.current, 1.1);
+    }, 520);
+  };
 
-  const stopHoldPad = useCallback(() => {
+  const stopHoldCast = () => {
     setHoldActive(false);
     if (holdIntervalRef.current) {
       window.clearInterval(holdIntervalRef.current);
       holdIntervalRef.current = null;
     }
-  }, []);
+  };
 
-  const handleFrameTick = useCallback(() => {
-    audioRef.current?.updateWeatherFx();
-  }, []);
+  // SLAVE PHONE VIEW (?stage=1): Dedicated Pocket Weather Instrument (NO mirrored London skyline!)
+  if (isPhoneStage) {
+    return (
+      <PocketInstrument
+        faction={faction}
+        inputMode={inputMode}
+        onlineCount={room.onlineCount}
+        realtimeConnected={room.realtimeConnected}
+        soundEnabled={soundEnabled}
+        hasBornLight={hasBornLight}
+        selfPulseTick={selfPulseTick}
+        breathLevel={breathLevel}
+        micStatus={sensors.micStatus}
+        motionStatus={sensors.motionStatus}
+        activePhenomenon={activePhenomenon}
+        onSelectFaction={(f) => {
+          setFactionState(f);
+          triggerHaptic(10);
+        }}
+        onSelectInputMode={handleSelectInputMode}
+        onToggleSound={handleToggleSound}
+        onPlayGesture={(intensity = 1.1, opts = {}) => {
+          registerEnsembleCast(factionRef.current, intensity, {
+            fromBottomBreath: opts.fromBreath,
+          });
+        }}
+        onCallPing={handleCallPing}
+        onToggleMotion={() => {
+          void sensors.toggleMotionSensor();
+        }}
+        onToggleMic={() => {
+          void sensors.toggleMicSensor();
+        }}
+      />
+    );
+  }
 
-  const rainPct = Math.round(room.shares.rain * 100);
-  const fogPct = Math.round(room.shares.fog * 100);
-  const sunPct = Math.max(0, 100 - rainPct - fogPct);
-  const activeComfort =
-    INPUT_COMFORT_OPTIONS.find((o) => o.mode === inputMode) ??
-    INPUT_COMFORT_OPTIONS[0];
-
+  // MASTER STAGE VIEW (/ensemble): Shared London Sky + Emergent Co-Created Phenomena
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#060300] select-none">
-      {/* FULL-SCREEN MONOCHROME SODIUM LONDON CANVAS + PERSONAL SKY ANCHORS + RESONANCE ARCS */}
+    <main className="relative h-[100dvh] w-screen overflow-hidden bg-[#0a0805] text-[#f4ead5] select-none">
       <LondonCanvas
         ref={sceneRef}
         targetShares={room.shares}
         tuningRef={tuningRef}
-        onAutoLightning={() => audioRef.current?.triggerDistantThunder()}
-        onAutoFoghorn={() => audioRef.current?.triggerFoghorn()}
-        onFrameTick={handleFrameTick}
+        onAutoLightning={() => {
+          sceneRef.current?.triggerLightning();
+          audioRef.current?.triggerDistantThunder();
+        }}
+        onAutoFoghorn={() => {
+          audioRef.current?.triggerFoghorn();
+        }}
+        onFrameTick={() => {
+          audioRef.current?.updateWeatherFx();
+          const p = pointerRef.current;
+          if (p.down && performance.now() >= p.holdNextCast) {
+            p.holdNextCast = performance.now() + 520;
+            registerEnsembleCast(factionRef.current, 1.05);
+          }
+        }}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
-        onPointerUp={handleCanvasPointerEnd}
-        onPointerCancel={handleCanvasPointerEnd}
+        onPointerUp={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerUp}
       />
 
-      {/* TOP-LEFT EDITORIAL HEADER + PERSONAL SKY IDENTITY BADGE */}
-      <header className="fixed top-4 left-5 sm:top-6 sm:left-8 z-20 pointer-events-none max-w-[min(560px,64vw)]">
-        <div className="mono-bulletin text-[10px] sm:text-[11px] uppercase tracking-[0.22em] text-[#ffb849]/90 amber-subtle">
-          Lovely Weather London · Ensemble
-        </div>
-        <div className="mono-bulletin text-[10px] uppercase tracking-[0.16em] text-[#ffd480]/70 amber-subtle mt-0.5">
-          {copy.advisory} · {gmtClock}
-        </div>
-        <h1
-          className={`serif-narration text-[26px] sm:text-[42px] leading-[1.06] text-[#ffedc2] amber-glow mt-2 transition-opacity duration-200 ${
-            copyFading ? "opacity-0" : "opacity-100"
-          }`}
-        >
-          {copy.headline}
-        </h1>
-        <p
-          className={`text-[12px] sm:text-[13.5px] text-[#ffda94]/85 amber-subtle mt-1.5 border-l-2 border-[#ffb840]/50 pl-2.5 leading-snug transition-opacity duration-200 ${
-            copyFading ? "opacity-0" : "opacity-100"
-          }`}
-        >
-          {copy.subline}
-        </p>
+      {/* TOP BAR */}
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex flex-wrap items-start justify-between gap-3 px-4 pt-4 sm:px-6 sm:pt-5">
+        {/* Left: Live Exhibition Identity & 1:1 Personal Light Ping */}
+        <div className="pointer-events-auto flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#ffcf70]/30 bg-black/55 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.16em] text-[#ffe2a6] backdrop-blur-md">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  room.realtimeConnected ? "bg-[#ffd27a]" : "bg-[#f4ead5]/35"
+                }`}
+              />
+              London Ensemble · {gmtClock}
+            </span>
 
-        {/* PERSONAL SKY MARK (Competence: know instantly which light in the sky is yours) */}
-        <div className="mt-2.5 inline-flex items-center gap-2 rounded-full border border-[#ffbe52]/35 bg-[#0a0501]/70 px-3 py-1 backdrop-blur-sm">
-          <span
-            className={`inline-block text-[13px] transition-transform duration-300 ${
-              selfCastGlow
-                ? "scale-125 text-[#fff7dc] drop-shadow-[0_0_10px_rgba(255,212,110,0.95)]"
-                : "text-[#ffd275]"
+            <button
+              type="button"
+              onClick={handleCallPing}
+              className="inline-flex items-center gap-2 rounded-full border border-[#ffcf70]/30 bg-black/55 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#ffe8b8] backdrop-blur-md transition hover:border-[#ffcf70]/60 active:scale-95"
+              title="Flash your personal light in the sky"
+            >
+              <span
+                className={`h-2 w-2 rounded-full transition-all duration-300 ${
+                  hasBornLight
+                    ? "bg-[#fff2ce] shadow-[0_0_10px_#ffd478]"
+                    : "bg-[#ffd27a]/45"
+                }`}
+              />
+              {hasBornLight ? "Ping My Light" : "Touch Sky to Rise"}
+            </button>
+
+            <span className="rounded-full border border-[#f4ead5]/12 bg-black/45 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-[#f4ead5]/65 backdrop-blur-md">
+              {room.onlineCount + (companionEnabled ? 1 : 0)} IN SKY ·{" "}
+              {phenomenonCount} WONDERS
+            </span>
+          </div>
+        </div>
+
+        {/* Right: Sound, Solo Companion, QR, METUX Notes, Phone Preview, Battle Link */}
+        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            className={`rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] backdrop-blur-md transition ${
+              soundEnabled
+                ? "border-[#ffd27a]/65 bg-[#ffcf70]/18 text-[#fff0ca]"
+                : "border-[#f4ead5]/20 bg-black/50 text-[#f4ead5]/75 hover:border-[#f4ead5]/40"
             }`}
           >
-            {selfIdentity.glyphChar}
-          </span>
-          <span className="mono-bulletin text-[10px] uppercase tracking-[0.16em] text-[#ffebc0]/90">
-            Your light: {selfIdentity.label}
-          </span>
-        </div>
-      </header>
+            {soundEnabled ? "Sound On" : "Sound Off"}
+          </button>
 
-      {/* TOP-RIGHT CONTROLS: Sound, Companion, METUX Notes, QR, Battle link */}
-      <div className="fixed top-4 right-5 sm:top-6 sm:right-8 z-30 flex flex-wrap justify-end items-center gap-1.5 max-w-[44vw]">
-        <button
-          type="button"
-          onClick={handleToggleSound}
-          className={`ghost-btn mono-bulletin ${soundEnabled ? "active" : ""}`}
-        >
-          {soundEnabled ? "Sound · On" : "Sound · Off"}
-        </button>
-
-        {!isPhoneStage && (
           <button
             type="button"
             onClick={() => setCompanionEnabled((v) => !v)}
-            className={`ghost-btn mono-bulletin ${companionEnabled ? "active" : ""}`}
-            title="Virtual companion light that answers your gestures so you can try Resonance solo"
+            className={`rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] backdrop-blur-md transition ${
+              companionEnabled
+                ? "border-[#ffd27a]/60 bg-[#ffcf70]/15 text-[#ffe6b0]"
+                : "border-[#f4ead5]/18 bg-black/50 text-[#f4ead5]/65 hover:border-[#f4ead5]/35"
+            }`}
+            title="Toggle solo virtual partner across the Thames"
           >
-            {companionEnabled ? "Companion · On" : "Companion · Off"}
+            Companion {companionEnabled ? "On" : "Off"}
           </button>
-        )}
 
-        <button
-          type="button"
-          onClick={() => setNotesOpen((v) => !v)}
-          className={`ghost-btn mono-bulletin ${notesOpen ? "active" : ""}`}
-          title="Wellbeing & METUX design notes"
-        >
-          METUX
-        </button>
-
-        {!isPhoneStage && (
           <button
             type="button"
             onClick={() => setQrEnabled((v) => !v)}
-            className={`ghost-btn mono-bulletin ${qrEnabled ? "active" : ""}`}
+            className={`rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] backdrop-blur-md transition ${
+              qrEnabled
+                ? "border-[#ffd27a]/45 bg-black/60 text-[#ffe2a6]"
+                : "border-[#f4ead5]/18 bg-black/50 text-[#f4ead5]/65"
+            }`}
           >
             QR
           </button>
-        )}
 
-        <Link
-          href="/"
-          className="ghost-btn mono-bulletin no-underline"
-          title="Switch back to original Battle mode"
-        >
-          Battle ↗
-        </Link>
-      </div>
+          <button
+            type="button"
+            onClick={() => setNotesOpen((v) => !v)}
+            className="rounded-full border border-[#f4ead5]/18 bg-black/50 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/75 backdrop-blur-md transition hover:border-[#ffd27a]/50"
+          >
+            METUX
+          </button>
 
-      {/* RESONANCE WHISPER TOAST (Non-verbal cooperative feedback — Sky-inspired!) */}
-      <div
-        className={`fixed left-1/2 -translate-x-1/2 bottom-[188px] sm:bottom-[156px] z-20 pointer-events-none transition-all duration-500 ${
-          whisper
-            ? "opacity-100 translate-y-0"
-            : "opacity-0 translate-y-2"
+          <Link
+            href="/ensemble?stage=1"
+            className="rounded-full border border-[#f4ead5]/18 bg-black/50 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/75 backdrop-blur-md transition hover:border-[#ffd27a]/50 hover:text-[#ffe6b0]"
+            title="Preview the dedicated phone pocket instrument"
+          >
+            Instrument ↗
+          </Link>
+
+          <Link
+            href="/"
+            className="rounded-full border border-[#f4ead5]/18 bg-black/50 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/65 backdrop-blur-md transition hover:border-[#f4ead5]/40 hover:text-[#f4ead5]"
+          >
+            Battle ↗
+          </Link>
+        </div>
+      </header>
+
+      {/* CENTER-TOP BRITISH DEADPAN SKY COPY */}
+      <section
+        className={`pointer-events-none fixed inset-x-0 top-16 z-10 flex flex-col items-center px-6 text-center transition-opacity duration-200 sm:top-20 ${
+          copyFading ? "opacity-30" : "opacity-100"
         }`}
       >
-        <div className="rounded-full border border-[#ffd275]/55 bg-[#0c0601]/82 px-4 py-1.5 backdrop-blur-md shadow-[0_0_26px_rgba(255,186,62,0.28)]">
-          <span className="serif-narration text-[14px] sm:text-[15px] text-[#fff1c9]">
-            {whisper}
-          </span>
-        </div>
-      </div>
+        <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#ffd47a]/80">
+          {copy.advisory}
+        </p>
+        <h1 className="mt-1.5 max-w-2xl font-serif text-2xl font-normal tracking-tight text-[#fff5df] drop-shadow-[0_2px_18px_rgba(0,0,0,0.85)] sm:text-4xl">
+          {copy.headline}
+        </h1>
+        <p className="mt-1.5 max-w-xl text-xs text-[#f4ead5]/75 drop-shadow-[0_2px_12px_rgba(0,0,0,0.9)] sm:text-sm">
+          {copy.subline}
+        </p>
 
-      {/* WARM-AMBER QR CODE (Points directly to /ensemble?stage=1) */}
-      <StageQrCode
-        url={joinUrl}
-        visible={qrEnabled && !isPhoneStage}
-        desktopDefault={!isPhoneStage}
-      />
-
-      {/* BOTTOM COOPERATIVE CONTROLS + ACCESSIBLE INPUT COMFORT */}
-      <footer className="fixed inset-x-0 bottom-3 sm:bottom-5 z-20 flex flex-col items-center gap-2 px-4 pointer-events-none">
-        {/* Mobile & Accessible Tap/Hold Pad (guarantees zero-friction Competence & Autonomy) */}
-        <div className="pointer-events-auto flex flex-col items-center gap-1.5">
-          {(isPhoneStage || inputMode === "touch") && (
-            <button
-              type="button"
-              onPointerDown={startHoldPad}
-              onPointerUp={stopHoldPad}
-              onPointerLeave={stopHoldPad}
-              onPointerCancel={stopHoldPad}
-              className={`rounded-full px-6 py-2.5 mono-bulletin text-[11px] uppercase tracking-[0.2em] border transition-all duration-200 ${
-                holdActive
-                  ? "bg-[#ffb938]/30 border-[#ffe29a] text-[#fff6dc] scale-[1.03] shadow-[0_0_28px_rgba(255,184,64,0.5)]"
-                  : "bg-[#0c0601]/75 border-[#ffbe52]/55 text-[#ffebc0] hover:border-[#ffd780]"
-              }`}
-            >
-              {holdActive
-                ? `${selfIdentity.glyphChar} Sending ${faction}…`
-                : `${selfIdentity.glyphChar} Tap or Hold to Cast ${faction}`}
-            </button>
-          )}
-
-          {/* Row 1: Voice / Weather Selection */}
-          <div className="flex items-center gap-1 rounded-full bg-[#090401]/72 border border-[#ffb848]/20 px-2 py-0.5 backdrop-blur-md">
-            {(
-              [
-                { key: "rain", label: "Rain", role: "Percussion" },
-                { key: "fog", label: "Fog", role: "Reverb" },
-                { key: "sun", label: "Sun", role: "Chords" },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => {
-                  unlockSoundOnFirstInteraction();
-                  setFactionState(item.key);
-                }}
-                className={`faction-btn mono-bulletin text-[11px] uppercase tracking-[0.16em] ${
-                  faction === item.key ? "active" : ""
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+        {/* CO-CREATED LONDON PHENOMENON TOAST (appears when 2 players combine voices!) */}
+        {activePhenomenon && (
+          <div className="mt-3.5 inline-flex flex-col items-center rounded-2xl border border-[#ffd88a]/45 bg-[#120d06]/82 px-4 py-2 shadow-[0_10px_34px_rgba(0,0,0,0.75)] backdrop-blur-md">
+            <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#ffd682]">
+              {activePhenomenon.title} · {activePhenomenon.recipe}
+            </span>
+            <span className="mt-0.5 text-xs text-[#fff4dc] sm:text-[13px]">
+              {activePhenomenon.whisper}
+            </span>
           </div>
+        )}
+      </section>
 
-          {/* Row 2: Decoupled Comfort Input Mode (Autonomy across abilities!) */}
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
-            {INPUT_COMFORT_OPTIONS.map((opt) => {
-              const active = inputMode === opt.mode;
-              const statusHint =
-                opt.mode === "tilt" && sensors.motionStatus === "denied"
-                  ? " · blocked"
-                  : opt.mode === "breath" && sensors.micStatus === "calibrating"
-                    ? " · listening…"
-                    : opt.mode === "breath" && sensors.micStatus === "denied"
-                      ? " · blocked"
-                      : "";
+      {/* FLOATING QR CODE FOR ROOM INSTRUMENT JOINING */}
+      <StageQrCode url={joinUrl} visible={qrEnabled} desktopDefault />
+
+      {/* BOTTOM MASTER CONTROL BAR (Voice + Play Hold + Play Style + Alchemy Recipe Hint) */}
+      <footer className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 px-4 pb-4 sm:pb-5">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-3xl border border-[#ffcf70]/25 bg-[#0e0a05]/82 px-3 py-2 shadow-2xl backdrop-blur-md">
+          {/* Voice buttons */}
+          <div className="flex items-center gap-1">
+            {(["rain", "fog", "sun"] as const).map((f) => {
+              const meta = VOICE_INSTRUMENTS[f];
+              const active = faction === f;
               return (
                 <button
-                  key={opt.mode}
+                  key={f}
                   type="button"
-                  onClick={() => {
-                    unlockSoundOnFirstInteraction();
-                    handleSelectInputMode(opt.mode);
-                  }}
-                  className={`ghost-btn mono-bulletin ${active ? "active" : ""}`}
+                  onClick={() => setFactionState(f)}
+                  className={`rounded-full border px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.13em] transition ${
+                    active
+                      ? "border-[#ffd27a]/75 bg-[#ffcf70]/20 text-[#fff4dc]"
+                      : "border-[#f4ead5]/14 bg-black/40 text-[#f4ead5]/65 hover:border-[#f4ead5]/30"
+                  }`}
                 >
-                  {opt.label}
-                  {statusHint}
+                  {meta.shortLabel}
                 </button>
               );
             })}
           </div>
-          <div className="text-[11px] text-[#ffda96]/72 amber-subtle text-center max-w-[90vw]">
-            {activeComfort.shortHint}
-          </div>
-        </div>
 
-        {/* Shared Sky Blend Meter + Actual London Reality Check */}
-        <div className="w-full max-w-[520px] flex flex-col items-center gap-1 mt-0.5">
-          <div className="mono-bulletin text-[10px] tracking-[0.18em] text-[#ffe8b8]/85 amber-subtle">
-            RAIN {rainPct}% · FOG {fogPct}% · SUN {sunPct}%
-          </div>
-          <div className="w-full h-[3px] bg-[#ffaa2b]/15 overflow-hidden flex rounded-full">
-            <div
-              className="h-full bg-[#ff9818]/70 transition-all duration-500"
-              style={{ width: `${rainPct}%` }}
-            />
-            <div
-              className="h-full bg-[#ffc660]/80 transition-all duration-500"
-              style={{ width: `${fogPct}%` }}
-            />
-            <div
-              className="h-full bg-[#ffecb2] transition-all duration-500"
-              style={{ width: `${sunPct}%` }}
-            />
-          </div>
-          <div className="mono-bulletin text-[10px] text-[#ffb849]/78 amber-subtle text-center">
-            ● Ensemble · {room.onlineCount + (companionEnabled && !isPhoneStage ? 1 : 0)}{" "}
-            {room.onlineCount + (companionEnabled && !isPhoneStage ? 1 : 0) === 1
-              ? "light"
-              : "lights"}{" "}
-            in sky · {resonanceCount} resonances · Actual London: {realWeather.tempC}°C,{" "}
-            {realWeather.condition}
-          </div>
-        </div>
-      </footer>
+          <span className="hidden h-4 w-px bg-[#f4ead5]/15 sm:inline-block" />
 
-      {/* SUBTLE METUX / WELLBEING DESIGN NOTES DRAWER */}
-      <aside
-        className={`tune-drawer ${notesOpen ? "open" : ""}`}
-        aria-label="Wellbeing Supportive Design Notes"
-      >
-        <div className="flex items-center justify-between border-b border-[#ffb848]/20 pb-3 mb-4">
-          <div>
-            <div className="mono-bulletin text-[10px] uppercase tracking-[0.2em] text-[#ffb849]">
-              Prototype Notes · v0.1
-            </div>
-            <h2 className="serif-narration text-[22px] text-[#ffedc2] mt-0.5">
-              Wellbeing & Joint Action
-            </h2>
-          </div>
+          {/* Accessible Tap / Hold Play Button */}
           <button
             type="button"
-            onClick={() => setNotesOpen(false)}
-            className="ghost-btn mono-bulletin"
+            onPointerDown={startHoldCast}
+            onPointerUp={stopHoldCast}
+            onPointerLeave={stopHoldCast}
+            onPointerCancel={stopHoldCast}
+            className={`rounded-full border px-4 py-1.5 font-mono text-[10px] uppercase tracking-[0.15em] transition ${
+              holdActive
+                ? "scale-95 border-[#fff0c4] bg-[#ffd27a]/35 text-[#fffaf0]"
+                : "border-[#ffd27a]/55 bg-[#ffcf70]/14 text-[#ffe8b8] hover:bg-[#ffcf70]/22"
+            }`}
           >
-            Close
+            {holdActive
+              ? "Playing…"
+              : `Play ${VOICE_INSTRUMENTS[faction].instrumentName}`}
           </button>
-        </div>
 
-        <div className="space-y-4 text-[12.5px] leading-relaxed text-[#ffdfaa]/88">
-          <p className="text-[#ffd282]/80">
-            An experimental cooperative companion to <em>Lovely Weather London</em>,
-            exploring Dorian Peters&apos; <strong>Wellbeing Supportive Design (METUX)</strong>{" "}
-            and cross-disability <strong>Joint Musical Action</strong>.
-          </p>
+          <span className="hidden h-4 w-px bg-[#f4ead5]/15 md:inline-block" />
 
-          <div className="rounded-lg border border-[#ffb848]/20 bg-[#140a02]/70 p-3">
-            <div className="mono-bulletin text-[10px] uppercase tracking-[0.16em] text-[#ffd275]">
-              1 · Competence (Agency)
-            </div>
-            <p className="mt-1">
-              Each anonymous player receives a persistent sky anchor ({selfIdentity.label}).
-              Casts bloom directly from your own light with effort-fairness scaling and gentle
-              haptics—so quiet gestures never vanish into a crowd average.
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-[#ffb848]/20 bg-[#140a02]/70 p-3">
-            <div className="mono-bulletin text-[10px] uppercase tracking-[0.16em] text-[#ffd275]">
-              2 · Autonomy (Cross-Disability Comfort)
-            </div>
-            <p className="mt-1">
-              Body movement is decoupled from weather voice: Touch/Hold, Gentle Tilt, and soft
-              Breath/Hum all carry equal weight for Rain, Fog, or Sun.
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-[#ffb848]/20 bg-[#140a02]/70 p-3">
-            <div className="mono-bulletin text-[10px] uppercase tracking-[0.16em] text-[#ffd275]">
-              3 · Relatedness (Co-Creation)
-            </div>
-            <p className="mt-1">
-              Zero-sum battles become a shared chamber ensemble. When two lights respond within
-              2.2 seconds, a golden Resonance Arc bridges them across London with a harmonic chime
-              and heartbeat haptic—inviting attention back up from the phone to the shared room.
-            </p>
+          {/* Play Style selector */}
+          <div className="hidden items-center gap-1 md:flex">
+            {INPUT_COMFORT_OPTIONS.map((opt) => (
+              <button
+                key={opt.mode}
+                type="button"
+                onClick={() => handleSelectInputMode(opt.mode)}
+                className={`rounded-full border px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.12em] transition ${
+                  inputMode === opt.mode
+                    ? "border-[#ffd27a]/60 bg-[#ffd27a]/16 text-[#ffe6b0]"
+                    : "border-[#f4ead5]/12 bg-black/35 text-[#f4ead5]/55 hover:text-[#f4ead5]/80"
+                }`}
+                title={opt.shortHint}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
-      </aside>
+
+        {/* Subtle Co-Creation Alchemy Legend */}
+        <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-[#f4ead5]/48">
+          Rain + Sun → Sunshower Prism · Sun + Fog → Golden Mist Rays · Rain +
+          Fog → Silver Mist Duet
+        </p>
+      </footer>
+
+      {/* METUX & CO-CREATION DESIGN NOTES DRAWER */}
+      {notesOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setNotesOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-3xl border border-[#ffcf70]/30 bg-[#110c06] p-6 text-[#f4ead5] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#ffd27a]">
+                Ensemble Wellbeing Mode · Design Notes
+              </span>
+              <button
+                type="button"
+                onClick={() => setNotesOpen(false)}
+                className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/60 hover:text-[#f4ead5]"
+              >
+                Close
+              </button>
+            </div>
+
+            <h2 className="mt-2 font-serif text-xl text-[#fff4dc]">
+              From Weather Battle to Co-Created London Sky
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-[#f4ead5]/75">
+              Inspired by Dorian Peters&apos; Wellbeing Supportive Design
+              Toolkit (METUX), cross-disability ensemble research (ADMI), and
+              cooperative wordless resonance:
+            </p>
+
+            <div className="mt-4 space-y-2.5 text-xs leading-relaxed">
+              <div className="rounded-2xl border border-[#ffcf70]/15 bg-black/40 p-3">
+                <strong className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#ffd682]">
+                  Competence · Organic Self-Light &amp; 1:1 Coupling
+                </strong>
+                <p className="mt-1 text-[#f4ead5]/80">
+                  No team badges or faction symbols. Your light rises from the
+                  Thames on your first gesture and pulses in 1:1 sync with your
+                  phone&apos;s <em>Ping My Light</em> call, with an equal
+                  effort-fairness floor for gentle gestures.
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-[#ffcf70]/15 bg-black/40 p-3">
+                <strong className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#ffd682]">
+                  Autonomy · Dedicated Pocket Instrument (Slave Phone)
+                </strong>
+                <p className="mt-1 text-[#f4ead5]/80">
+                  Scanning the QR code turns your phone into a head-up tactile
+                  instrument (<strong>Rain Strings</strong>,{" "}
+                  <strong>Mist Chamber</strong>, or <strong>Solar Bowl</strong>)
+                  where playing technique (Touch, Gentle Tilt, Soft Breath) is
+                  decoupled from the weather voice you create.
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-[#ffcf70]/15 bg-black/40 p-3">
+                <strong className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#ffd682]">
+                  Relatedness · Emergent London Weather Alchemy
+                </strong>
+                <p className="mt-1 text-[#f4ead5]/80">
+                  When two players play within 2.6 seconds, their lights weave
+                  into phenomena neither could make alone:{" "}
+                  <strong>Rain + Sun</strong> sparks a{" "}
+                  <em>Sunshower Prism</em>; <strong>Sun + Fog</strong> casts{" "}
+                  <em>Golden Mist God Rays</em>; <strong>Rain + Fog</strong>{" "}
+                  sings a <em>Silver Mist Duet</em> — leaving soft afterglow
+                  embers over the Thames.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
