@@ -4,6 +4,10 @@
 
 An interactive homage to Olafur Eliasson's *The Weather Project* (Tate Modern, 2003), built for **Supabase Builder Day London**.
 
+## Demo Video
+
+https://github.com/user-attachments/assets/4ef514aa-28dd-4155-9904-f446834ae044
+
 ## Live Demo
 
 - **Master Stage / Interactive View** (desktop shows scannable QR code out of the box; phones control the sky in real time): https://lovely-weather-london.vercel.app/
