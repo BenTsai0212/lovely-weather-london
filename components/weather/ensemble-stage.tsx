@@ -10,21 +10,28 @@ import {
 import {
   PocketInstrument,
   type ActivePhenomenonBanner,
+  type IncomingPassCue,
 } from "@/components/weather/pocket-instrument";
 import { StageQrCode } from "@/components/weather/stage-qr-code";
 import { MuseumAudioEngine } from "@/lib/weather/audio-engine";
 import { formatGmtClock } from "@/lib/weather/copy";
 import {
   INPUT_COMFORT_OPTIONS,
+  LANDMARK_INSTRUMENTS,
   VOICE_INSTRUMENTS,
+  formatIncomingPassPrompt,
   getCompanionIdentity,
   getCompanionResponseFaction,
   getEnsembleCopy,
   getPlayerIdentity,
   resolvePhenomenon,
   type EnsembleCastPayload,
+  type EnsembleLandmarkPlayPayload,
+  type EnsemblePassPayload,
   type EnsemblePingPayload,
+  type EnsembleSpotlightPayload,
   type InputComfortMode,
+  type LandmarkInstrument,
   type PlayerIdentity,
   type ResonanceBroadcastPayload,
 } from "@/lib/weather/ensemble";
@@ -39,7 +46,9 @@ import { useWeatherSensors } from "@/lib/weather/use-weather-sensors";
 import type { Faction, WeatherDominant } from "@/lib/weather/types";
 
 const FALLBACK_ORIGIN = "https://lovely-weather-london.vercel.app";
-const RESONANCE_WINDOW_MS = 2600;
+const RESONANCE_WINDOW_MS = 2800;
+const PASS_CATCH_WINDOW_MS = 3400;
+const SPOTLIGHT_ROTATION_MS = 34_000;
 
 interface RecentPlayerCast {
   userId: string;
@@ -57,7 +66,7 @@ function triggerHaptic(pattern: number | number[]) {
     try {
       navigator.vibrate(pattern);
     } catch {
-      // Ignore unsupported browsers
+      // Ignore unsupported browsers (iOS Safari uses hidden native switch fallback)
     }
   }
 }
@@ -77,6 +86,12 @@ export function EnsembleStage() {
   const [phenomenonCount, setPhenomenonCount] = useState(0);
   const [activePhenomenon, setActivePhenomenon] =
     useState<ActivePhenomenonBanner | null>(null);
+  const [incomingPass, setIncomingPass] = useState<IncomingPassCue | null>(null);
+  const [spotlight, setSpotlight] = useState<EnsembleSpotlightPayload | null>(
+    null,
+  );
+  const [landmarkNotice, setLandmarkNotice] = useState<string>("");
+
   const [hasBornLight, setHasBornLight] = useState(false);
   const [selfPulseTick, setSelfPulseTick] = useState(0);
   const [breathLevel, setBreathLevel] = useState(0);
@@ -85,7 +100,6 @@ export function EnsembleStage() {
     useState<WeatherDominant>("idle");
   const [copyFading, setCopyFading] = useState(false);
 
-  // Stable fallback id before anonymous auth resolves
   const [fallbackId] = useState<string>(
     () => `guest-${Math.random().toString(36).slice(2, 10)}`,
   );
@@ -106,12 +120,22 @@ export function EnsembleStage() {
   const recentCastTimesRef = useRef<number[]>([]);
   const recentPlayerCastsRef = useRef<RecentPlayerCast[]>([]);
   const lastResonancePairAtRef = useRef<Map<string, number>>(new Map());
+  const pendingPassByRecipientRef = useRef<
+    Map<string, { fromUserId: string; faction: Faction; at: number }>
+  >(new Map());
+  const lastPassSentAtRef = useRef<number>(0);
+
   const companionTimerRef = useRef<number | null>(null);
   const companionStepRef = useRef(0);
+  const companionSpotlightTimerRef = useRef<number | null>(null);
   const phenBannerTimerRef = useRef<number | null>(null);
+  const passCueTimerRef = useRef<number | null>(null);
+  const landmarkNoticeTimerRef = useRef<number | null>(null);
   const breathDecayTimerRef = useRef<number | null>(null);
   const holdIntervalRef = useRef<number | null>(null);
   const phenomenonCounterRef = useRef(0);
+  const spotlightRotationIdxRef = useRef(0);
+  const onlineCountRef = useRef(1);
 
   const pointerRef = useRef({
     down: false,
@@ -123,13 +147,6 @@ export function EnsembleStage() {
     holdNextCast: 0,
     lastCastSent: 0,
   });
-
-  const getRecentCastDensity = useCallback(() => {
-    const cutoff = Date.now() - 1200;
-    const arr = recentCastTimesRef.current;
-    while (arr.length && arr[0] < cutoff) arr.shift();
-    return arr.length;
-  }, []);
 
   const showPhenomenonBanner = useCallback(
     (banner: ActivePhenomenonBanner, ms = 4800) => {
@@ -143,6 +160,29 @@ export function EnsembleStage() {
     },
     [],
   );
+
+  const showIncomingPassCue = useCallback(
+    (cue: IncomingPassCue, ms = PASS_CATCH_WINDOW_MS) => {
+      setIncomingPass(cue);
+      if (passCueTimerRef.current) {
+        window.clearTimeout(passCueTimerRef.current);
+      }
+      passCueTimerRef.current = window.setTimeout(() => {
+        setIncomingPass(null);
+      }, ms);
+    },
+    [],
+  );
+
+  const showLandmarkNotice = useCallback((msg: string, ms = 4200) => {
+    setLandmarkNotice(msg);
+    if (landmarkNoticeTimerRef.current) {
+      window.clearTimeout(landmarkNoticeTimerRef.current);
+    }
+    landmarkNoticeTimerRef.current = window.setTimeout(() => {
+      setLandmarkNotice("");
+    }, ms);
+  }, []);
 
   // Init query params & Web Audio engine
   useEffect(() => {
@@ -163,6 +203,7 @@ export function EnsembleStage() {
       getTuning: () => tuningRef.current,
       getPower: () =>
         sceneRef.current?.getPower() ?? { rain: 0.14, fog: 0.14, sun: 0.14 },
+      // Phone plays only crisp personal orchestra notes & chimes, never background bed
       stagePhoneSilentMelody: hasStage,
       onFoghorn: () => sceneRef.current?.triggerFoghornPulse(),
       onBigBen: () => sceneRef.current?.triggerBigBenPulse(),
@@ -176,8 +217,15 @@ export function EnsembleStage() {
     return () => {
       window.clearInterval(clockIv);
       if (companionTimerRef.current) window.clearTimeout(companionTimerRef.current);
+      if (companionSpotlightTimerRef.current) {
+        window.clearTimeout(companionSpotlightTimerRef.current);
+      }
       if (phenBannerTimerRef.current) {
         window.clearTimeout(phenBannerTimerRef.current);
+      }
+      if (passCueTimerRef.current) window.clearTimeout(passCueTimerRef.current);
+      if (landmarkNoticeTimerRef.current) {
+        window.clearTimeout(landmarkNoticeTimerRef.current);
       }
       if (breathDecayTimerRef.current) {
         window.clearTimeout(breathDecayTimerRef.current);
@@ -190,7 +238,7 @@ export function EnsembleStage() {
 
   const { realWeather } = useRealLondonWeather();
 
-  // Compute deterministic organic sky coordinates (updates cleanly once anonymous auth resolves)
+  // Compute deterministic organic sky coordinates
   const effectiveUserIdRef = useRef<string>(fallbackId);
   const [resolvedUserId, setResolvedUserId] = useState<string>(fallbackId);
 
@@ -217,22 +265,91 @@ export function EnsembleStage() {
     [selfIdentity],
   );
 
-  // Forward ref to room broadcast so checkAndTriggerResonance can notify phones
+  // Forward refs to room broadcasters so callbacks stay clean & cycle-free
   const broadcastResonanceRef = useRef<
     ((payload: ResonanceBroadcastPayload) => void) | null
   >(null);
+  const broadcastPassRef = useRef<
+    ((payload: EnsemblePassPayload) => void) | null
+  >(null);
+  const presentPlayersRef = useRef<Array<{ userId: string; role: string }>>([]);
 
-  // Detect Emergent Co-Created London Weather Phenomena between any two players within 2.6s
+  // Spatial Passing: drift a player's musical impulse into another player's palm ~360ms later
+  const scheduleSpatialPass = useCallback(
+    (fromUserId: string, factionPlayed: Faction, pitchNorm: number) => {
+      if (isPhoneStageRef.current) return;
+      const now = Date.now();
+      if (now - lastPassSentAtRef.current < 2100) return;
+
+      const others = presentPlayersRef.current
+        .map((p) => p.userId)
+        .filter((uid) => uid && uid !== fromUserId);
+      const uniqueOthers = Array.from(new Set(others));
+      if (uniqueOthers.length === 0) return;
+
+      const targetId =
+        uniqueOthers[Math.floor(Math.random() * uniqueOthers.length)];
+      lastPassSentAtRef.current = now;
+
+      window.setTimeout(() => {
+        const ts = Date.now();
+        pendingPassByRecipientRef.current.set(targetId, {
+          fromUserId,
+          faction: factionPlayed,
+          at: ts,
+        });
+
+        if (targetId === effectiveUserIdRef.current) {
+          // Local Master received a drifted pass from a phone
+          showIncomingPassCue({
+            faction: factionPlayed,
+            prompt: formatIncomingPassPrompt(factionPlayed),
+            at: ts,
+          });
+          if (audioRef.current?.ready && audioRef.current.soundEnabled) {
+            audioRef.current.triggerIncomingPassChime(
+              factionPlayed,
+              selfIdentityRef.current.anchorX,
+            );
+          }
+        } else {
+          broadcastPassRef.current?.({
+            fromUserId,
+            toUserId: targetId,
+            faction: factionPlayed,
+            pitchNorm,
+            timestamp: ts,
+          });
+        }
+      }, 360);
+    },
+    [showIncomingPassCue],
+  );
+
+  // Detect Emergent Co-Created London Weather Phenomena (or explicit Spatial Pass Catch!)
   const checkAndTriggerPhenomenon = useCallback(
     (incoming: RecentPlayerCast) => {
       const now = incoming.at;
       const list = recentPlayerCastsRef.current;
       const active = list.filter((item) => now - item.at <= RESONANCE_WINDOW_MS);
 
-      // Find the most recent cast from a DIFFERENT player
-      const partner = [...active]
-        .reverse()
-        .find((item) => item.userId !== incoming.userId);
+      // Check if this incoming play explicitly CAUGHT a drifted weather pass
+      const pendingPass = pendingPassByRecipientRef.current.get(incoming.userId);
+      const wasCaughtPass = Boolean(
+        pendingPass && now - pendingPass.at <= PASS_CATCH_WINDOW_MS,
+      );
+      if (wasCaughtPass) {
+        pendingPassByRecipientRef.current.delete(incoming.userId);
+      }
+
+      // Prefer matching the exact sender of a caught pass, else most recent other player
+      const partner =
+        (wasCaughtPass && pendingPass
+          ? [...active]
+              .reverse()
+              .find((item) => item.userId === pendingPass.fromUserId)
+          : undefined) ??
+        [...active].reverse().find((item) => item.userId !== incoming.userId);
 
       active.push(incoming);
       recentPlayerCastsRef.current = active.slice(-24);
@@ -250,7 +367,7 @@ export function EnsembleStage() {
 
       const meta = resolvePhenomenon(partner.faction, incoming.faction, idx);
 
-      // 1. Visual Emergent Phenomenon (Sunshower Prism / Tyndall God Rays / Silver Mist Duet / Unison Tide)
+      // 1. Museum-grade Emergent Phenomenon visual on Master canvas
       sceneRef.current?.spawnPhenomenon(
         {
           xNorm: partner.anchorX,
@@ -265,24 +382,26 @@ export function EnsembleStage() {
         meta.kind,
       );
 
-      // 2. Phenomenon-specific harmonic lock on Master screen
+      // 2. Phenomenon-specific harmonic lock on Master speakers
       const midPan = (partner.anchorX + incoming.anchorX) * 0.5;
-      audioRef.current?.triggerResonanceChime(midPan, meta.kind);
+      audioRef.current?.triggerResonanceChime(midPan, meta.kind, 0.08);
 
-      // 3. Tactile + poetic co-creation banner
+      // 3. Banner & haptic confirmation
       const myId = effectiveUserIdRef.current;
       if (incoming.userId === myId || partner.userId === myId) {
         triggerHaptic([24, 65, 30]);
+        setIncomingPass(null);
       }
       showPhenomenonBanner({
         kind: meta.kind,
         title: meta.title,
         recipe: meta.recipe,
         whisper: meta.whisper,
+        wasCaughtPass,
         at: now,
       });
 
-      // 4. Broadcast co-created phenomenon to all Slave phones so participating instruments glow & vibrate
+      // 4. Broadcast back to Slave phones for staggered spatial harmonic echoes
       if (!isPhoneStageRef.current) {
         broadcastResonanceRef.current?.({
           fromUserId: partner.userId,
@@ -290,6 +409,7 @@ export function EnsembleStage() {
           fromFaction: partner.faction,
           toFaction: incoming.faction,
           phenomenon: meta.kind,
+          wasCaughtPass,
           timestamp: now,
         });
       }
@@ -297,7 +417,7 @@ export function EnsembleStage() {
     [showPhenomenonBanner],
   );
 
-  // Incoming realtime Ensemble broadcast cast (sub-100ms, anchored to that player's organic light!)
+  // Incoming realtime Ensemble cast from another device
   const handleEnsembleCast = useCallback(
     (payload: EnsembleCastPayload) => {
       recentCastTimesRef.current.push(Date.now());
@@ -305,8 +425,8 @@ export function EnsembleStage() {
         width: 1200,
         height: 800,
       };
+      const pitch = payload.pitchNorm ?? 0.5;
 
-      // Light up (or birth!) that remote player's organic Luminous Node on Master
       sceneRef.current?.upsertSkyAnchor({
         id: payload.userId,
         xNorm: payload.anchorX,
@@ -338,15 +458,12 @@ export function EnsembleStage() {
 
       const engine = audioRef.current;
       if (engine?.ready && engine.soundEnabled && vividMaster) {
-        engine.playCastSfx(
+        engine.playEnsembleInstrumentNote(
           payload.faction,
+          pitch,
           payload.anchorX,
-          getRecentCastDensity(),
-          true,
-          {
-            fromBottomBreath: payload.fromBottomBreath,
-            shakeDir: payload.shakeDir,
-          },
+          onlineCountRef.current,
+          false,
         );
       }
 
@@ -358,12 +475,13 @@ export function EnsembleStage() {
           faction: payload.faction,
           at: Date.now(),
         });
+        scheduleSpatialPass(payload.userId, payload.faction, pitch);
       }
     },
-    [checkAndTriggerPhenomenon, getRecentCastDensity],
+    [checkAndTriggerPhenomenon, scheduleSpatialPass],
   );
 
-  // Incoming 1:1 Call / Ping beacon from a Slave phone ("flash my light in the big sky!")
+  // Incoming 1:1 Call / Ping beacon from a Slave phone
   const handleEnsemblePing = useCallback((payload: EnsemblePingPayload) => {
     if (isPhoneStageRef.current) return;
     sceneRef.current?.upsertSkyAnchor({
@@ -382,7 +500,64 @@ export function EnsembleStage() {
     }
   }, []);
 
-  // Slave phone receives co-created phenomenon confirmation from Master screen
+  // Slave phone receives a drifted weather pass ("catch it in your palm!")
+  const handleEnsemblePass = useCallback(
+    (payload: EnsemblePassPayload) => {
+      if (payload.toUserId !== effectiveUserIdRef.current) return;
+      triggerHaptic(16);
+      if (audioRef.current?.ready && audioRef.current.soundEnabled) {
+        audioRef.current.triggerIncomingPassChime(payload.faction, 0.5);
+      }
+      showIncomingPassCue({
+        faction: payload.faction,
+        prompt: formatIncomingPassPrompt(payload.faction),
+        at: Date.now(),
+      });
+    },
+    [showIncomingPassCue],
+  );
+
+  // Slave phone receives Equitable Spotlight Rotation assignment (Big Ben / Thames Foghorn)
+  const handleEnsembleSpotlight = useCallback(
+    (payload: EnsembleSpotlightPayload) => {
+      setSpotlight(payload);
+      if (payload.holderUserId === effectiveUserIdRef.current) {
+        triggerHaptic([18, 50, 18]);
+      }
+    },
+    [],
+  );
+
+  // Master & phones react when the Spotlight holder rings Big Ben or sounds the Thames Foghorn
+  const handleLandmarkPlay = useCallback(
+    (payload: EnsembleLandmarkPlayPayload) => {
+      const meta = LANDMARK_INSTRUMENTS[payload.instrument];
+      if (!isPhoneStageRef.current) {
+        sceneRef.current?.upsertSkyAnchor({
+          id: payload.userId,
+          xNorm: payload.anchorX,
+          yNorm: payload.anchorY,
+          pulse: 1.0,
+          ping: true,
+        });
+        sceneRef.current?.spawnLandmarkPulse(
+          payload.instrument,
+          payload.anchorX,
+          payload.anchorY,
+        );
+        if (audioRef.current?.ready && audioRef.current.soundEnabled) {
+          audioRef.current.triggerLandmarkSolo(
+            payload.instrument,
+            payload.anchorX,
+          );
+        }
+      }
+      showLandmarkNotice(meta.roomNotice, 4600);
+    },
+    [showLandmarkNotice],
+  );
+
+  // Slave phone receives co-created phenomenon confirmation with spatial staggered chimes
   const handleResonanceBroadcast = useCallback(
     (payload: ResonanceBroadcastPayload) => {
       const myId = effectiveUserIdRef.current;
@@ -395,15 +570,23 @@ export function EnsembleStage() {
           payload.toFaction,
           idx,
         );
-        triggerHaptic([24, 65, 30]);
-        if (audioRef.current?.ready && audioRef.current.soundEnabled) {
-          audioRef.current.triggerResonanceChime(0.5, meta.kind);
-        }
+        // Stagger audio + haptic: sender chimes at 0ms, catcher chimes at +160ms across the room!
+        const isCatcher = payload.toUserId === myId;
+        const delayMs = isCatcher ? 160 : 0;
+        window.setTimeout(() => {
+          triggerHaptic([24, 65, 30]);
+          if (audioRef.current?.ready && audioRef.current.soundEnabled) {
+            audioRef.current.triggerResonanceChime(0.5, meta.kind, 0);
+          }
+        }, delayMs);
+
+        setIncomingPass(null);
         showPhenomenonBanner({
           kind: meta.kind,
           title: meta.title,
           recipe: meta.recipe,
           whisper: meta.whisper,
+          wasCaughtPass: payload.wasCaughtPass,
           at: Date.now(),
         });
       }
@@ -418,12 +601,18 @@ export function EnsembleStage() {
     playerMeta,
     onEnsembleCast: handleEnsembleCast,
     onEnsemblePing: handleEnsemblePing,
+    onEnsemblePass: handleEnsemblePass,
+    onEnsembleSpotlight: handleEnsembleSpotlight,
+    onLandmarkPlay: handleLandmarkPlay,
     onResonance: handleResonanceBroadcast,
   });
 
   broadcastResonanceRef.current = room.broadcastResonance;
+  broadcastPassRef.current = room.broadcastEnsemblePass;
+  presentPlayersRef.current = room.presentPlayers;
+  onlineCountRef.current = room.onlineCount + (companionEnabled ? 1 : 0);
 
-  // Keep resolvedUserId synced with Anonymous Auth userId
+  // Sync resolvedUserId with Supabase Anonymous Auth
   useEffect(() => {
     if (room.userId && room.userId !== resolvedUserId) {
       effectiveUserIdRef.current = room.userId;
@@ -431,8 +620,7 @@ export function EnsembleStage() {
     }
   }, [room.userId, resolvedUserId]);
 
-  // Note: Self light only rises into the sky via Birth Ritual on first play/ping!
-  // Only Companion gently waits across the Thames when solo Companion mode is enabled on Master.
+  // Companion light waits gently across the Thames when solo Companion mode is active
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -450,6 +638,111 @@ export function EnsembleStage() {
       scene.removeSkyAnchor(companionIdentity.id);
     }
   }, [companionEnabled, isPhoneStage, companionIdentity]);
+
+  // EQUITABLE SPOTLIGHT ROTATION (Master orchestrates round-robin every 34s; standalone phone self-rotates if alone)
+  useEffect(() => {
+    const runRotation = () => {
+      const idx = spotlightRotationIdxRef.current;
+      const instrument: LandmarkInstrument =
+        idx % 2 === 0 ? "big_ben" : "thames_foghorn";
+      spotlightRotationIdxRef.current += 1;
+
+      if (isPhoneStageRef.current) {
+        // Only self-assign if no Master / other peers are online
+        if (presentPlayersRef.current.length <= 1) {
+          setSpotlight({
+            holderUserId: effectiveUserIdRef.current,
+            instrument,
+            expiresAt: Date.now() + SPOTLIGHT_ROTATION_MS,
+            rotationIndex: idx,
+          });
+        }
+        return;
+      }
+
+      // Build fair candidate roster: connected phones first, then self, then Companion if solo
+      const phoneIds = presentPlayersRef.current
+        .filter((p) => p.role === "phone" && p.userId)
+        .map((p) => p.userId);
+      const roster = Array.from(
+        new Set([
+          ...phoneIds,
+          effectiveUserIdRef.current,
+          ...(companionEnabledRef.current
+            ? [companionIdentityRef.current.id]
+            : []),
+        ]),
+      );
+      if (roster.length === 0) return;
+
+      const holderUserId = roster[idx % roster.length];
+      const payload: EnsembleSpotlightPayload = {
+        holderUserId,
+        instrument,
+        expiresAt: Date.now() + SPOTLIGHT_ROTATION_MS,
+        rotationIndex: idx,
+      };
+      setSpotlight(payload);
+      room.broadcastEnsembleSpotlight(payload);
+
+      // If virtual Companion receives the baton, it politely leads once ~2.2s later & drifts a pass to you!
+      if (holderUserId === companionIdentityRef.current.id) {
+        if (companionSpotlightTimerRef.current) {
+          window.clearTimeout(companionSpotlightTimerRef.current);
+        }
+        companionSpotlightTimerRef.current = window.setTimeout(() => {
+          const comp = companionIdentityRef.current;
+          sceneRef.current?.upsertSkyAnchor({
+            id: comp.id,
+            xNorm: comp.anchorX,
+            yNorm: comp.anchorY,
+            hueShift: comp.hueShift,
+            pulse: 1.0,
+            ping: true,
+            isCompanion: true,
+          });
+          sceneRef.current?.spawnLandmarkPulse(
+            instrument,
+            comp.anchorX,
+            comp.anchorY,
+          );
+          if (audioRef.current?.ready && audioRef.current.soundEnabled) {
+            audioRef.current.triggerLandmarkSolo(instrument, comp.anchorX);
+          }
+          showLandmarkNotice(LANDMARK_INSTRUMENTS[instrument].roomNotice, 4600);
+
+          // Drift an inviting weather ripple to local player so solo visitor experiences catching!
+          const driftFaction: Faction =
+            instrument === "big_ben" ? "rain" : "fog";
+          const ts = Date.now();
+          pendingPassByRecipientRef.current.set(effectiveUserIdRef.current, {
+            fromUserId: comp.id,
+            faction: driftFaction,
+            at: ts,
+          });
+          recentPlayerCastsRef.current.push({
+            userId: comp.id,
+            anchorX: comp.anchorX,
+            anchorY: comp.anchorY,
+            faction: driftFaction,
+            at: ts,
+          });
+          showIncomingPassCue({
+            faction: driftFaction,
+            prompt: formatIncomingPassPrompt(driftFaction),
+            at: ts,
+          });
+        }, 2200);
+      }
+    };
+
+    const startTm = window.setTimeout(runRotation, 1800);
+    const iv = window.setInterval(runRotation, SPOTLIGHT_ROTATION_MS);
+    return () => {
+      window.clearTimeout(startTm);
+      window.clearInterval(iv);
+    };
+  }, [room, showIncomingPassCue, showLandmarkNotice]);
 
   // Smooth copy crossfade on Master
   useEffect(() => {
@@ -488,7 +781,7 @@ export function EnsembleStage() {
       );
       companionStepRef.current += 1;
 
-      const delay = 660 + Math.random() * 320;
+      const delay = 660 + Math.random() * 300;
       companionTimerRef.current = window.setTimeout(() => {
         const dims = sceneRef.current?.getDimensions() ?? {
           width: 1200,
@@ -513,11 +806,12 @@ export function EnsembleStage() {
         );
         const engine = audioRef.current;
         if (engine?.ready && engine.soundEnabled) {
-          engine.playCastSfx(
+          engine.playEnsembleInstrumentNote(
             replyFaction,
+            0.3 + Math.random() * 0.55,
             comp.anchorX,
-            getRecentCastDensity(),
-            true,
+            onlineCountRef.current,
+            false,
           );
         }
         checkAndTriggerPhenomenon({
@@ -529,10 +823,10 @@ export function EnsembleStage() {
         });
       }, delay);
     },
-    [checkAndTriggerPhenomenon, getRecentCastDensity],
+    [checkAndTriggerPhenomenon],
   );
 
-  // 1:1 Self-Locator Call / Ping ("flash my light in the big sky!")
+  // 1:1 Self-Locator Call / Ping
   const handleCallPing = useCallback(() => {
     const me = selfIdentityRef.current;
     setHasBornLight(true);
@@ -567,11 +861,56 @@ export function EnsembleStage() {
     });
   }, [room]);
 
-  // Local Ensemble play gesture (radiates cleanly from YOUR organic light!)
+  // Trigger Rare London Landmark Solo (Big Ben Chime / Thames Foghorn)
+  const handlePlayLandmark = useCallback(
+    (instrument: LandmarkInstrument) => {
+      const me = selfIdentityRef.current;
+      setHasBornLight(true);
+      setSelfPulseTick((n) => n + 1);
+      triggerHaptic([32, 70, 38]);
+
+      const engine = audioRef.current;
+      if (engine && engine.soundEnabled) {
+        if (!engine.ready) engine.setEnabled(true);
+        engine.triggerLandmarkSolo(instrument, me.anchorX);
+      }
+
+      if (!isPhoneStageRef.current) {
+        sceneRef.current?.upsertSkyAnchor({
+          id: me.id,
+          xNorm: me.anchorX,
+          yNorm: me.anchorY,
+          hueShift: me.hueShift,
+          pulse: 1.0,
+          ping: true,
+          isSelf: true,
+        });
+        sceneRef.current?.spawnLandmarkPulse(instrument, me.anchorX, me.anchorY);
+        showLandmarkNotice(LANDMARK_INSTRUMENTS[instrument].roomNotice, 4600);
+      }
+
+      room.broadcastLandmarkPlay({
+        userId: me.id,
+        instrument,
+        anchorX: me.anchorX,
+        anchorY: me.anchorY,
+      });
+
+      // After ringing Big Ben / Foghorn, schedule Companion or other players to respond
+      scheduleCompanionEcho(instrument === "big_ben" ? "sun" : "fog");
+    },
+    [room, scheduleCompanionEcho, showLandmarkNotice],
+  );
+
+  // Local Ensemble play gesture (expressive pitchNorm + Audience Orchestra audio + Spatial Pass!)
   const registerEnsembleCast = useCallback(
-    (f: Faction, weight = 1.15, opts: SpawnCastOpts = {}) => {
-      // Effort-fairness floor: gentle touch, wrist tilt, or soft breath carry equal expressive weight
+    (
+      f: Faction,
+      weight = 1.15,
+      opts: SpawnCastOpts & { pitchNorm?: number } = {},
+    ) => {
       const fairWeight = Math.max(1.05, Math.min(2.2, weight));
+      const pitchNorm = opts.pitchNorm ?? 0.3 + Math.random() * 0.45;
       recentCastTimesRef.current.push(Date.now());
       setHasBornLight(true);
       setSelfPulseTick((n) => n + 1);
@@ -606,11 +945,13 @@ export function EnsembleStage() {
 
       const engine = audioRef.current;
       if (engine?.ready && engine.soundEnabled) {
-        engine.playCastSfx(f, me.anchorX, getRecentCastDensity(), true, {
-          fromBottomBreath: opts.fromBottomBreath,
-          shakeDir: opts.shakeDir,
-          sunFriction: sceneRef.current?.getSunFriction() ?? 0,
-        });
+        engine.playEnsembleInstrumentNote(
+          f,
+          pitchNorm,
+          me.anchorX,
+          onlineCountRef.current,
+          isPhoneStageRef.current,
+        );
       }
 
       room.enqueueCast(f, Math.max(1, Math.round(fairWeight)));
@@ -622,6 +963,7 @@ export function EnsembleStage() {
         anchorY: me.anchorY,
         hueShift: me.hueShift,
         inputMode: inputModeRef.current,
+        pitchNorm,
         fromBottomBreath: opts.fromBottomBreath,
         shakeDir: opts.shakeDir,
       });
@@ -634,14 +976,15 @@ export function EnsembleStage() {
           faction: f,
           at: Date.now(),
         });
+        scheduleSpatialPass(me.id, f, pitchNorm);
         scheduleCompanionEcho(f);
       }
     },
     [
       checkAndTriggerPhenomenon,
-      getRecentCastDensity,
       room,
       scheduleCompanionEcho,
+      scheduleSpatialPass,
     ],
   );
 
@@ -657,6 +1000,7 @@ export function EnsembleStage() {
         sceneRef.current?.setShakeTilt(tilt * 0.65);
         registerEnsembleCast(targetFaction, 1.2 + intensity * 0.25, {
           shakeDir: tilt * 0.65,
+          pitchNorm: Math.max(0, Math.min(1, 0.5 + tilt * 0.45)),
         });
       },
       [registerEnsembleCast],
@@ -671,6 +1015,7 @@ export function EnsembleStage() {
         }
         registerEnsembleCast(targetFaction, 1.1 + strength * 0.2, {
           shakeDir: targetFaction === "rain" ? tiltNorm * 0.45 : undefined,
+          pitchNorm: Math.max(0, Math.min(1, 0.5 + tiltNorm * 0.5)),
         });
       },
       [registerEnsembleCast],
@@ -690,6 +1035,7 @@ export function EnsembleStage() {
         const targetFaction = mode === "breath" ? factionRef.current : "fog";
         registerEnsembleCast(targetFaction, 1.15 + strength * 0.25, {
           fromBottomBreath: targetFaction === "fog",
+          pitchNorm: clampedBreath,
         });
       },
       [registerEnsembleCast],
@@ -716,7 +1062,7 @@ export function EnsembleStage() {
     [sensors],
   );
 
-  // Canvas pointer interaction on Master screen (desktop / solo showcase)
+  // Canvas pointer interaction on Master screen
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const p = pointerRef.current;
     p.down = true;
@@ -728,7 +1074,11 @@ export function EnsembleStage() {
     p.lastCastSent = performance.now();
     p.holdNextCast = performance.now() + 480;
     sceneRef.current?.setPointerState(true, e.clientX, e.clientY, faction);
-    registerEnsembleCast(faction, 1.15);
+    const pitchNorm = Math.max(
+      0,
+      Math.min(1, e.clientX / Math.max(1, window.innerWidth)),
+    );
+    registerEnsembleCast(faction, 1.15, { pitchNorm });
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -744,11 +1094,15 @@ export function EnsembleStage() {
     sceneRef.current?.setPointerState(true, e.clientX, e.clientY, faction);
 
     const now = performance.now();
-    if (p.rubDist > 68 && now - p.lastCastSent > 240) {
+    if (p.rubDist > 68 && now - p.lastCastSent > 220) {
       p.rubDist = 0;
       p.lastCastSent = now;
       if (faction === "sun") sceneRef.current?.addSunFriction(0.18);
-      registerEnsembleCast(faction, 1.15);
+      const pitchNorm = Math.max(
+        0,
+        Math.min(1, e.clientX / Math.max(1, window.innerWidth)),
+      );
+      registerEnsembleCast(faction, 1.15, { pitchNorm });
     }
   };
 
@@ -757,13 +1111,14 @@ export function EnsembleStage() {
     sceneRef.current?.setPointerState(false, 0, 0, faction);
   };
 
-  // Dedicated Hold-to-Play button on Master bottom bar
   const startHoldCast = () => {
     setHoldActive(true);
-    registerEnsembleCast(factionRef.current, 1.2);
+    registerEnsembleCast(factionRef.current, 1.2, { pitchNorm: 0.5 });
     if (holdIntervalRef.current) window.clearInterval(holdIntervalRef.current);
     holdIntervalRef.current = window.setInterval(() => {
-      registerEnsembleCast(factionRef.current, 1.1);
+      registerEnsembleCast(factionRef.current, 1.1, {
+        pitchNorm: 0.25 + Math.random() * 0.5,
+      });
     }, 520);
   };
 
@@ -775,12 +1130,24 @@ export function EnsembleStage() {
     }
   };
 
-  // SLAVE PHONE VIEW (?stage=1): Dedicated Pocket Weather Instrument (NO mirrored London skyline!)
+  const heldLandmark: LandmarkInstrument | null =
+    spotlight && spotlight.holderUserId === resolvedUserId
+      ? spotlight.instrument
+      : null;
+
+  const phoneSpotlightNotice =
+    landmarkNotice ||
+    (spotlight && spotlight.holderUserId !== resolvedUserId
+      ? `Another player holds ${LANDMARK_INSTRUMENTS[spotlight.instrument].title} — listen & answer.`
+      : "");
+
+  // SLAVE PHONE VIEW (?stage=1): Dedicated Pocket Weather Instrument
   if (isPhoneStage) {
     return (
       <PocketInstrument
         faction={faction}
         inputMode={inputMode}
+        selfAnchorX={selfIdentity.anchorX}
         onlineCount={room.onlineCount}
         realtimeConnected={room.realtimeConnected}
         soundEnabled={soundEnabled}
@@ -790,6 +1157,9 @@ export function EnsembleStage() {
         micStatus={sensors.micStatus}
         motionStatus={sensors.motionStatus}
         activePhenomenon={activePhenomenon}
+        incomingPass={incomingPass}
+        heldLandmark={heldLandmark}
+        spotlightNotice={phoneSpotlightNotice}
         onSelectFaction={(f) => {
           setFactionState(f);
           triggerHaptic(10);
@@ -799,8 +1169,10 @@ export function EnsembleStage() {
         onPlayGesture={(intensity = 1.1, opts = {}) => {
           registerEnsembleCast(factionRef.current, intensity, {
             fromBottomBreath: opts.fromBreath,
+            pitchNorm: opts.pitchNorm,
           });
         }}
+        onPlayLandmark={handlePlayLandmark}
         onCallPing={handleCallPing}
         onToggleMotion={() => {
           void sensors.toggleMotionSensor();
@@ -812,13 +1184,14 @@ export function EnsembleStage() {
     );
   }
 
-  // MASTER STAGE VIEW (/ensemble): Shared London Sky + Emergent Co-Created Phenomena
+  // MASTER STAGE VIEW (/ensemble): Sensory-Safe Shared London Sky & Audience Orchestra Hub
   return (
     <main className="relative h-[100dvh] w-screen overflow-hidden bg-[#0a0805] text-[#f4ead5] select-none">
       <LondonCanvas
         ref={sceneRef}
         targetShares={room.shares}
         tuningRef={tuningRef}
+        sensorySafe
         onAutoLightning={() => {
           sceneRef.current?.triggerLightning();
           audioRef.current?.triggerDistantThunder();
@@ -831,7 +1204,11 @@ export function EnsembleStage() {
           const p = pointerRef.current;
           if (p.down && performance.now() >= p.holdNextCast) {
             p.holdNextCast = performance.now() + 520;
-            registerEnsembleCast(factionRef.current, 1.05);
+            const pitchNorm = Math.max(
+              0,
+              Math.min(1, p.x / Math.max(1, window.innerWidth)),
+            );
+            registerEnsembleCast(factionRef.current, 1.05, { pitchNorm });
           }
         }}
         onPointerDown={handleCanvasPointerDown}
@@ -842,7 +1219,6 @@ export function EnsembleStage() {
 
       {/* TOP BAR */}
       <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex flex-wrap items-start justify-between gap-3 px-4 pt-4 sm:px-6 sm:pt-5">
-        {/* Left: Live Exhibition Identity & 1:1 Personal Light Ping */}
         <div className="pointer-events-auto flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#ffcf70]/30 bg-black/55 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.16em] text-[#ffe2a6] backdrop-blur-md">
@@ -877,7 +1253,6 @@ export function EnsembleStage() {
           </div>
         </div>
 
-        {/* Right: Sound, Solo Companion, QR, METUX Notes, Phone Preview, Battle Link */}
         <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
           <button
             type="button"
@@ -941,7 +1316,7 @@ export function EnsembleStage() {
         </div>
       </header>
 
-      {/* CENTER-TOP BRITISH DEADPAN SKY COPY */}
+      {/* CENTER-TOP BRITISH DEADPAN SKY COPY + CO-CREATED PHENOMENON / LANDMARK / PASS TOASTS */}
       <section
         className={`pointer-events-none fixed inset-x-0 top-16 z-10 flex flex-col items-center px-6 text-center transition-opacity duration-200 sm:top-20 ${
           copyFading ? "opacity-30" : "opacity-100"
@@ -957,25 +1332,34 @@ export function EnsembleStage() {
           {copy.subline}
         </p>
 
-        {/* CO-CREATED LONDON PHENOMENON TOAST (appears when 2 players combine voices!) */}
-        {activePhenomenon && (
-          <div className="mt-3.5 inline-flex flex-col items-center rounded-2xl border border-[#ffd88a]/45 bg-[#120d06]/82 px-4 py-2 shadow-[0_10px_34px_rgba(0,0,0,0.75)] backdrop-blur-md">
+        {activePhenomenon ? (
+          <div className="mt-3.5 inline-flex flex-col items-center rounded-2xl border border-[#ffd88a]/45 bg-[#120d06]/84 px-4 py-2 shadow-[0_10px_34px_rgba(0,0,0,0.75)] backdrop-blur-md">
             <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#ffd682]">
+              {activePhenomenon.wasCaughtPass ? "Caught · " : ""}
               {activePhenomenon.title} · {activePhenomenon.recipe}
             </span>
             <span className="mt-0.5 text-xs text-[#fff4dc] sm:text-[13px]">
               {activePhenomenon.whisper}
             </span>
           </div>
-        )}
+        ) : landmarkNotice ? (
+          <div className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-[#ffd88a]/40 bg-[#140e06]/82 px-4 py-1.5 text-xs text-[#fff2d4] shadow-xl backdrop-blur-md">
+            <span className="text-[#ffd682]">★</span>
+            <span>{landmarkNotice}</span>
+          </div>
+        ) : incomingPass ? (
+          <div className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-[#ffe2a8]/38 bg-[#140e06]/80 px-4 py-1.5 text-xs text-[#fff2d4] shadow-xl backdrop-blur-md">
+            <span>{incomingPass.prompt}</span>
+          </div>
+        ) : null}
       </section>
 
       {/* FLOATING QR CODE FOR ROOM INSTRUMENT JOINING */}
       <StageQrCode url={joinUrl} visible={qrEnabled} desktopDefault />
 
-      {/* BOTTOM MASTER CONTROL BAR (Voice + Play Hold + Play Style + Alchemy Recipe Hint) */}
+      {/* BOTTOM MASTER CONTROL BAR */}
       <footer className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 px-4 pb-4 sm:pb-5">
-        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-3xl border border-[#ffcf70]/25 bg-[#0e0a05]/82 px-3 py-2 shadow-2xl backdrop-blur-md">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-3xl border border-[#ffcf70]/25 bg-[#0e0a05]/84 px-3 py-2 shadow-2xl backdrop-blur-md">
           {/* Voice buttons */}
           <div className="flex items-center gap-1">
             {(["rain", "fog", "sun"] as const).map((f) => {
@@ -1018,6 +1402,21 @@ export function EnsembleStage() {
               : `Play ${VOICE_INSTRUMENTS[faction].instrumentName}`}
           </button>
 
+          {/* Rare Rotating Landmark Solo Pill when Master user holds the baton */}
+          {heldLandmark && (
+            <>
+              <span className="hidden h-4 w-px bg-[#f4ead5]/15 sm:inline-block" />
+              <button
+                type="button"
+                onClick={() => handlePlayLandmark(heldLandmark)}
+                className="rounded-full border border-[#ffd88a]/75 bg-[#ffd27a]/22 px-3.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[#fff6dc] shadow-[0_0_16px_rgba(255,210,122,0.22)] transition hover:bg-[#ffd27a]/32 active:scale-95"
+                title={LANDMARK_INSTRUMENTS[heldLandmark].phoneHint}
+              >
+                ★ {LANDMARK_INSTRUMENTS[heldLandmark].actionLabel}
+              </button>
+            </>
+          )}
+
           <span className="hidden h-4 w-px bg-[#f4ead5]/15 md:inline-block" />
 
           {/* Play Style selector */}
@@ -1040,14 +1439,13 @@ export function EnsembleStage() {
           </div>
         </div>
 
-        {/* Subtle Co-Creation Alchemy Legend */}
         <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-[#f4ead5]/48">
           Rain + Sun → Sunshower Prism · Sun + Fog → Golden Mist Rays · Rain +
           Fog → Silver Mist Duet
         </p>
       </footer>
 
-      {/* METUX & CO-CREATION DESIGN NOTES DRAWER */}
+      {/* METUX & SPATIAL ENSEMBLE DESIGN NOTES DRAWER */}
       {notesOpen && (
         <div
           className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
@@ -1071,12 +1469,12 @@ export function EnsembleStage() {
             </div>
 
             <h2 className="mt-2 font-serif text-xl text-[#fff4dc]">
-              From Weather Battle to Co-Created London Sky
+              From Weather Battle to Audience Orchestra
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-[#f4ead5]/75">
-              Inspired by Dorian Peters&apos; Wellbeing Supportive Design
-              Toolkit (METUX), cross-disability ensemble research (ADMI), and
-              cooperative wordless resonance:
+              Exploring how Dorian Peters&apos; Wellbeing Supportive Design
+              (METUX) extends beyond the digital interface into shared physical
+              space and cross-disability musical ensembles (ADMI):
             </p>
 
             <div className="mt-4 space-y-2.5 text-xs leading-relaxed">
@@ -1085,38 +1483,39 @@ export function EnsembleStage() {
                   Competence · Organic Self-Light &amp; 1:1 Coupling
                 </strong>
                 <p className="mt-1 text-[#f4ead5]/80">
-                  No team badges or faction symbols. Your light rises from the
-                  Thames on your first gesture and pulses in 1:1 sync with your
-                  phone&apos;s <em>Ping My Light</em> call, with an equal
-                  effort-fairness floor for gentle gestures.
+                  No team badges. Your light rises from the Thames on your first
+                  gesture, backed by a horizontal sky compass, 1:1{" "}
+                  <em>Ping My Light</em> beacon, and an equal effort-fairness
+                  floor across touch, gentle tilt, and soft breath.
                 </p>
               </div>
 
               <div className="rounded-2xl border border-[#ffcf70]/15 bg-black/40 p-3">
                 <strong className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#ffd682]">
-                  Autonomy · Dedicated Pocket Instrument (Slave Phone)
+                  Autonomy · Head-Up Pocket Instruments
                 </strong>
                 <p className="mt-1 text-[#f4ead5]/80">
-                  Scanning the QR code turns your phone into a head-up tactile
-                  instrument (<strong>Rain Strings</strong>,{" "}
-                  <strong>Mist Chamber</strong>, or <strong>Solar Bowl</strong>)
-                  where playing technique (Touch, Gentle Tilt, Soft Breath) is
-                  decoupled from the weather voice you create.
+                  Every phone becomes an expressive voice in a distributed
+                  audience orchestra (<strong>9-string Rain Harp</strong>,{" "}
+                  <strong>Mist Chamber</strong>, <strong>Solar Bowl</strong>)
+                  with sensory-safe calm lighting on the shared sky.
                 </p>
               </div>
 
               <div className="rounded-2xl border border-[#ffcf70]/15 bg-black/40 p-3">
                 <strong className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#ffd682]">
-                  Relatedness · Emergent London Weather Alchemy
+                  Relatedness · Spatial Passing &amp; Equitable Spotlight
                 </strong>
                 <p className="mt-1 text-[#f4ead5]/80">
-                  When two players play within 2.6 seconds, their lights weave
-                  into phenomena neither could make alone:{" "}
-                  <strong>Rain + Sun</strong> sparks a{" "}
-                  <em>Sunshower Prism</em>; <strong>Sun + Fog</strong> casts{" "}
-                  <em>Golden Mist God Rays</em>; <strong>Rain + Fog</strong>{" "}
-                  sings a <em>Silver Mist Duet</em> — leaving soft afterglow
-                  embers over the Thames.
+                  Sounds drift from one phone into another person&apos;s palm to
+                  catch and blend into{" "}
+                  <strong>
+                    Sunshower Prism, Golden Mist Rays, and Silver Mist Duet
+                  </strong>
+                  , while a single rare{" "}
+                  <strong>Big Ben / Thames Foghorn</strong> solo rotates fairly
+                  from hand to hand so every player can lead without competing
+                  on speed.
                 </p>
               </div>
             </div>

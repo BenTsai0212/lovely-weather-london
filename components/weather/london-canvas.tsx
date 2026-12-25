@@ -10,7 +10,7 @@ import {
   computeWeatherIntensity,
   type DemoTuning,
 } from "@/lib/weather/tuning";
-import type { PhenomenonKind } from "@/lib/weather/ensemble";
+import type { LandmarkInstrument, PhenomenonKind } from "@/lib/weather/ensemble";
 import type { Faction, WeatherShares } from "@/lib/weather/types";
 
 export interface SkyAnchorInput {
@@ -47,6 +47,11 @@ export interface LondonSceneHandle {
     to: { xNorm: number; yNorm: number; faction: Faction },
     kind: PhenomenonKind,
   ) => void;
+  spawnLandmarkPulse: (
+    instrument: LandmarkInstrument,
+    xNorm: number,
+    yNorm: number,
+  ) => void;
   triggerLightning: () => void;
   triggerFoghornPulse: () => void;
   triggerBigBenPulse: () => void;
@@ -68,6 +73,8 @@ export interface LondonSceneHandle {
 interface LondonCanvasProps {
   targetShares: WeatherShares;
   tuningRef: React.MutableRefObject<DemoTuning>;
+  /** When true, suppresses sudden lightning/recoil flashes for calm, sensory-safe viewing */
+  sensorySafe?: boolean;
   onAutoLightning?: () => void;
   onAutoFoghorn?: () => void;
   onFrameTick?: (power: WeatherShares, smooth: WeatherShares) => void;
@@ -190,6 +197,14 @@ interface AfterglowEmber {
   phase: number;
 }
 
+interface LandmarkPulseState {
+  instrument: LandmarkInstrument;
+  xNorm: number;
+  yNorm: number;
+  age: number;
+  maxAge: number;
+}
+
 const LAMP_POSITIONS = [0.06, 0.19, 0.36, 0.5, 0.65, 0.8, 0.94];
 
 const TREES = [
@@ -236,6 +251,7 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
     {
       targetShares,
       tuningRef,
+      sensorySafe = false,
       onAutoLightning,
       onAutoFoghorn,
       onFrameTick,
@@ -249,6 +265,8 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const targetSharesRef = useRef<WeatherShares>(targetShares);
     targetSharesRef.current = targetShares;
+    const sensorySafeRef = useRef<boolean>(sensorySafe);
+    sensorySafeRef.current = sensorySafe;
 
     const callbacksRef = useRef({
       onAutoLightning,
@@ -286,6 +304,7 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
       skyAnchors: new Map<string, SkyAnchorState>(),
       phenomena: [] as EmergentPhenomenonState[],
       afterglowEmbers: [] as AfterglowEmber[],
+      landmarkPulses: [] as LandmarkPulseState[],
       sharedWarmth: 0,
     });
 
@@ -456,8 +475,25 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
         d.sharedWarmth = Math.min(1, d.sharedWarmth + 0.34);
         d.sunPulse = Math.min(1.4, d.sunPulse + 0.22);
       },
+      spawnLandmarkPulse(instrument, xNorm, yNorm) {
+        const d = dynRef.current;
+        if (d.landmarkPulses.length > 6) d.landmarkPulses.shift();
+        d.landmarkPulses.push({
+          instrument,
+          xNorm,
+          yNorm,
+          age: 0,
+          maxAge: 3.8,
+        });
+        if (instrument === "big_ben") {
+          d.bigBenPulse = 1.0;
+        } else {
+          d.foghornPulse = 1.0;
+        }
+        d.sharedWarmth = Math.min(1, d.sharedWarmth + 0.25);
+      },
       triggerLightning() {
-        dynRef.current.lightningFlash = 1.0;
+        dynRef.current.lightningFlash = sensorySafeRef.current ? 0.08 : 1.0;
       },
       triggerFoghornPulse() {
         dynRef.current.foghornPulse = 1.0;
@@ -2252,11 +2288,12 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
         // I. LOCAL & REMOTE CAST EFFECTS + ENSEMBLE PERSONAL ANCHORS & RESONANCE ARCS
         renderLocalEffects(c, dt, hue);
 
-        // I2. COOPERATIVE ENSEMBLE: ORGANIC LUMINOUS NODES & EMERGENT CO-CREATED PHENOMENA
+        // I2. COOPERATIVE ENSEMBLE: ORGANIC LUMINOUS NODES, LANDMARK PULSES & MUSEUM-GRADE PHENOMENA
         if (
           d.skyAnchors.size > 0 ||
           d.phenomena.length > 0 ||
           d.afterglowEmbers.length > 0 ||
+          d.landmarkPulses.length > 0 ||
           d.sharedWarmth > 0.005
         ) {
           c.save();
@@ -2282,6 +2319,76 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
             c.fillRect(0, horizonY - h * 0.25, w, h * 0.45);
           }
 
+          // 0. RARE LONDON LANDMARK SOLO PULSES (Big Ben Chime / Thames Foghorn)
+          for (let i = d.landmarkPulses.length - 1; i >= 0; i--) {
+            const lp = d.landmarkPulses[i];
+            lp.age += dt;
+            const p = lp.age / lp.maxAge;
+            if (p >= 1) {
+              d.landmarkPulses.splice(i, 1);
+              continue;
+            }
+            const env =
+              p < 0.14
+                ? p / 0.14
+                : Math.pow(Math.max(0, 1 - (p - 0.14) / 0.86), 1.4);
+            const lx = lp.xNorm * w;
+            const ly = lp.yNorm * h;
+
+            if (lp.instrument === "big_ben") {
+              // Majestic concentric Westminster bell ripples from Big Ben tower & holder's light
+              const towerX = w * 0.22;
+              const towerY = horizonY - Math.min(125, h * 0.18);
+              for (const [ox, oy, maxRad] of [
+                [towerX, towerY, Math.max(w, h) * 0.55],
+                [lx, ly, Math.max(w, h) * 0.34],
+              ] as Array<[number, number, number]>) {
+                for (let ring = 0; ring < 3; ring++) {
+                  const rp = Math.max(0, Math.min(1, p * 1.15 - ring * 0.16));
+                  if (rp <= 0.01) continue;
+                  const rad = 18 + Math.pow(rp, 0.82) * maxRad;
+                  const ra = (1 - rp) * env * (ring === 0 ? 0.36 : 0.22);
+                  c.strokeStyle = `hsla(${hue + 14}, 96%, 86%, ${ra.toFixed(3)})`;
+                  c.lineWidth = ring === 0 ? 2.2 : 1.1;
+                  c.beginPath();
+                  c.arc(ox, oy, rad, 0, Math.PI * 2);
+                  c.stroke();
+                }
+              }
+            } else {
+              // Deep Thames Foghorn atmospheric pressure bands sweeping off the river
+              for (let band = 0; band < 4; band++) {
+                const bp = Math.max(0, Math.min(1, p * 1.2 - band * 0.14));
+                if (bp <= 0.01) continue;
+                const rx = 60 + bp * w * 0.72;
+                const ry = 12 + bp * h * 0.16;
+                const ba = (1 - bp) * env * 0.28;
+                c.strokeStyle = `hsla(${hue + 18}, 45%, 88%, ${ba.toFixed(3)})`;
+                c.lineWidth = 5 - band * 0.8;
+                c.beginPath();
+                c.ellipse(w * 0.5, horizonY + 12, rx, ry, 0, Math.PI, Math.PI * 2);
+                c.stroke();
+              }
+              const hornGlow = c.createRadialGradient(
+                lx,
+                ly,
+                2,
+                lx,
+                ly,
+                110 + p * 140,
+              );
+              hornGlow.addColorStop(
+                0,
+                `hsla(${hue + 16}, 55%, 90%, ${(env * 0.28).toFixed(3)})`,
+              );
+              hornGlow.addColorStop(1, `hsla(${hue}, 40%, 60%, 0)`);
+              c.fillStyle = hornGlow;
+              c.beginPath();
+              c.arc(lx, ly, 110 + p * 140, 0, Math.PI * 2);
+              c.fill();
+            }
+          }
+
           // 1. EMERGENT CO-CREATED LONDON WEATHER PHENOMENA
           for (let i = d.phenomena.length - 1; i >= 0; i--) {
             const ph = d.phenomena[i];
@@ -2291,10 +2398,9 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
               d.phenomena.splice(i, 1);
               continue;
             }
-            // Smooth cinematic envelope: slow rise, luminous hold, atmospheric dissolve
             const env =
-              p < 0.16
-                ? Math.sin((p / 0.16) * (Math.PI * 0.5))
+              p < 0.18
+                ? Math.sin((p / 0.18) * (Math.PI * 0.5))
                 : p > 0.68
                   ? Math.max(0, Math.cos(((p - 0.68) / 0.32) * (Math.PI * 0.5)))
                   : 1;
@@ -2307,137 +2413,146 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
             const my =
               Math.min(y0, y1) -
               ph.archLift * h +
-              Math.sin(t * 0.9 + ph.seed) * 6;
+              Math.sin(t * 0.75 + ph.seed) * 5;
             const span = Math.max(120, Math.hypot(x1 - x0, y1 - y0));
 
-            // A. Soft atmospheric filaments (feathered mist streams drawing both lights together)
+            // A. Whisper-soft atmospheric convergence veil (ultra-feathered, never a hard UI wire)
             const filamentEnv =
-              p < 0.12
-                ? p / 0.12
-                : p > 0.55
-                  ? Math.max(0, 1 - (p - 0.55) / 0.45)
+              p < 0.14
+                ? p / 0.14
+                : p > 0.52
+                  ? Math.max(0, 1 - (p - 0.52) / 0.48)
                   : 1;
             if (filamentEnv > 0.02) {
-              for (let layer = 0; layer < 2; layer++) {
-                const lift = layer === 0 ? 1 : 0.72;
-                const cy = my + (layer === 0 ? 0 : 18);
-                const filGrad = c.createLinearGradient(x0, y0, x1, y1);
-                filGrad.addColorStop(
-                  0,
-                  `hsla(${hue + 10}, 95%, 80%, ${(filamentEnv * (layer === 0 ? 0.14 : 0.34)).toFixed(3)})`,
-                );
-                filGrad.addColorStop(
-                  0.5,
-                  `hsla(${hue + 16}, 100%, 94%, ${(filamentEnv * (layer === 0 ? 0.28 : 0.56)).toFixed(3)})`,
-                );
-                filGrad.addColorStop(
-                  1,
-                  `hsla(${hue + 10}, 95%, 80%, ${(filamentEnv * (layer === 0 ? 0.14 : 0.34)).toFixed(3)})`,
-                );
-                c.strokeStyle = filGrad;
-                c.lineWidth = layer === 0 ? 22 : 2.6;
-                c.lineCap = "round";
-                c.beginPath();
-                c.moveTo(x0, y0);
-                c.quadraticCurveTo(mx, cy * lift + Math.min(y0, y1) * (1 - lift), x1, y1);
-                c.stroke();
-              }
+              const filGrad = c.createLinearGradient(x0, y0, x1, y1);
+              filGrad.addColorStop(
+                0,
+                `hsla(${hue + 10}, 70%, 84%, ${(filamentEnv * 0.11).toFixed(3)})`,
+              );
+              filGrad.addColorStop(
+                0.5,
+                `hsla(${hue + 16}, 88%, 92%, ${(filamentEnv * 0.24).toFixed(3)})`,
+              );
+              filGrad.addColorStop(
+                1,
+                `hsla(${hue + 10}, 70%, 84%, ${(filamentEnv * 0.11).toFixed(3)})`,
+              );
+              c.strokeStyle = filGrad;
+              c.lineWidth = 28;
+              c.lineCap = "round";
+              c.beginPath();
+              c.moveTo(x0, y0);
+              c.quadraticCurveTo(mx, my, x1, y1);
+              c.stroke();
+
+              c.strokeStyle = `hsla(${hue + 18}, 95%, 95%, ${(filamentEnv * 0.32).toFixed(3)})`;
+              c.lineWidth = 1.4;
+              c.beginPath();
+              c.moveTo(x0, y0);
+              c.quadraticCurveTo(mx, my, x1, y1);
+              c.stroke();
             }
 
-            // B. Meeting bloom cloud at the convergence point
-            const bloomR = (68 + span * 0.22) * (0.85 + 0.15 * Math.sin(p * Math.PI));
+            // B. Subtle radiant aperture cloud at convergence point
+            const bloomR = (76 + span * 0.24) * (0.88 + 0.12 * Math.sin(p * Math.PI));
             const bg = c.createRadialGradient(mx, my, 2, mx, my, bloomR);
             bg.addColorStop(
               0,
-              `hsla(${hue + 18}, 100%, 96%, ${(env * 0.52).toFixed(3)})`,
+              `hsla(${hue + 16}, 95%, 95%, ${(env * 0.38).toFixed(3)})`,
             );
             bg.addColorStop(
-              0.42,
-              `hsla(${hue + 10}, 100%, 72%, ${(env * 0.24).toFixed(3)})`,
+              0.45,
+              `hsla(${hue + 10}, 92%, 72%, ${(env * 0.16).toFixed(3)})`,
             );
-            bg.addColorStop(1, `hsla(${hue}, 100%, 50%, 0)`);
+            bg.addColorStop(1, `hsla(${hue}, 90%, 50%, 0)`);
             c.fillStyle = bg;
             c.beginPath();
             c.arc(mx, my, bloomR, 0, Math.PI * 2);
             c.fill();
 
-            // C. Phenomenon-specific emergent London sky wonder!
+            // C. Museum-grade Emergent London Sky Wonders
             if (ph.kind === "sunshower_prism") {
-              // Rain + Sun -> Atmospheric London Sunshower Rainbow / Prism Arc
+              // Rain + Sun -> Olafur Eliasson / Tate Modern Spectral Halation (restrained prismatic mist)
               const arcCx = mx;
-              const arcCy = horizonY + h * 0.14;
-              const baseR = Math.max(w * 0.22, Math.min(w * 0.44, span * 0.95));
-              const bands: Array<[number, number, number, number]> = [
-                // [hueDeg, sat%, light%, radiusOffset]
-                [26, 95, 72, 22],   // warm amber-coral
-                [42, 100, 78, 12],  // sodium gold
-                [56, 90, 82, 2],    // pale sunlit cream
-                [152, 55, 76, -8],  // soft mist-sage
-                [196, 65, 78, -18], // faint rain-sky cyan
+              const arcCy = horizonY + h * 0.2;
+              const baseR = Math.max(w * 0.26, Math.min(w * 0.48, span * 1.05));
+              // Low-saturation gallery spectral dispersion bands
+              const bands: Array<[number, number, number, number, number]> = [
+                // [hueDeg, sat%, light%, radiusOffset, width]
+                [24, 62, 74, 34, 28],  // warm rose-amber mist
+                [40, 74, 80, 17, 26],  // champagne sodium gold
+                [54, 52, 86, 0, 22],   // sunlit parchment pearl
+                [162, 34, 78, -16, 24], // muted verdigris-mist
+                [204, 38, 76, -32, 26], // quiet London twilight slate-cyan
               ];
               c.save();
               c.lineCap = "round";
-              for (const [bh, bs, bl, roff] of bands) {
+              for (const [bh, bs, bl, roff, bw] of bands) {
                 const bandR = baseR + roff;
-                c.strokeStyle = `hsla(${bh}, ${bs}%, ${bl}%, ${(env * 0.19).toFixed(3)})`;
-                c.lineWidth = 14;
-                c.beginPath();
-                c.arc(arcCx, arcCy, bandR, Math.PI * 1.14, Math.PI * 1.86);
-                c.stroke();
-
-                c.strokeStyle = `hsla(${bh}, ${bs}%, ${Math.min(96, bl + 12)}%, ${(env * 0.28).toFixed(3)})`;
-                c.lineWidth = 3.2;
+                c.strokeStyle = `hsla(${bh}, ${bs}%, ${bl}%, ${(env * 0.125).toFixed(3)})`;
+                c.lineWidth = bw;
                 c.beginPath();
                 c.arc(arcCx, arcCy, bandR, Math.PI * 1.16, Math.PI * 1.84);
                 c.stroke();
               }
-              // Sparkling sunlit raindrop glints drifting inside the prism arc
-              for (let g = 0; g < 14; g++) {
-                const ang = Math.PI * (1.18 + ((g * 0.052 + p * 0.06) % 0.64));
-                const gr = baseR + Math.sin(g * 2.7 + ph.seed) * 26;
+              // Fine luminous glass-caustic hairline riding the inner gold edge
+              c.strokeStyle = `hsla(44, 85%, 92%, ${(env * 0.22).toFixed(3)})`;
+              c.lineWidth = 1.3;
+              c.beginPath();
+              c.arc(arcCx, arcCy, baseR + 10, Math.PI * 1.2, Math.PI * 1.8);
+              c.stroke();
+
+              // Delicate backlit micro-droplet glints floating through the spectral veil
+              for (let g = 0; g < 16; g++) {
+                const ang = Math.PI * (1.19 + ((g * 0.044 + p * 0.04) % 0.62));
+                const gr = baseR + Math.sin(g * 3.1 + ph.seed) * 32;
                 const gx = arcCx + Math.cos(ang) * gr;
-                const gy = arcCy + Math.sin(ang) * gr + p * 18;
-                if (gy > horizonY - 12) continue;
-                const tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 4.2 + g * 1.9));
-                c.fillStyle = `hsla(${42 + (g % 5) * 32}, 90%, 92%, ${(env * tw * 0.72).toFixed(3)})`;
+                const gy = arcCy + Math.sin(ang) * gr + p * 12;
+                if (gy > horizonY - 14) continue;
+                const tw = 0.25 + 0.75 * Math.abs(Math.sin(t * 3.1 + g * 2.1));
+                c.fillStyle = `hsla(${36 + (g % 4) * 40}, 48%, 92%, ${(env * tw * 0.54).toFixed(3)})`;
                 c.beginPath();
-                c.arc(gx, gy, 1.8 + tw * 1.4, 0, Math.PI * 2);
+                c.arc(gx, gy, 1.3 + tw * 1.1, 0, Math.PI * 2);
                 c.fill();
               }
-              // Prismatic shimmer reflection in River Thames
-              for (let r = 0; r < 10; r++) {
-                const frac = r / 10;
-                const ry = horizonY + 12 + frac * (h - horizonY) * 0.58;
-                const rw = (36 + frac * 110) * (0.75 + 0.25 * Math.sin(t * 2 + r));
-                const sway = Math.sin(t * 1.8 + r * 0.9) * 10;
-                c.fillStyle = `hsla(${34 + (r % 4) * 38}, 85%, 76%, ${(env * (1 - frac) * 0.22).toFixed(3)})`;
-                c.fillRect(arcCx + sway - rw * 0.5, ry, rw, 2.5);
+              // Subtle long-exposure prismatic water sheen in the River Thames
+              for (let r = 0; r < 12; r++) {
+                const frac = r / 12;
+                const ry = horizonY + 10 + frac * (h - horizonY) * 0.56;
+                const rw = (52 + frac * 135) * (0.82 + 0.18 * Math.sin(t * 1.5 + r));
+                const sway = Math.sin(t * 1.2 + r * 0.85) * 9;
+                c.fillStyle = `hsla(${32 + (r % 5) * 36}, 46%, 78%, ${(env * (1 - frac) * 0.16).toFixed(3)})`;
+                c.fillRect(arcCx + sway - rw * 0.5, ry, rw, 2.0);
               }
               c.restore();
             } else if (ph.kind === "tyndall_rays") {
-              // Sun + Fog -> Tate Modern Crepuscular Tyndall God Rays piercing London mist
-              const rayCount = 6;
+              // Sun + Fog -> Architectural Crepuscular Volumetric Shafts (Turbine Hall light)
+              const rayCount = 7;
               c.save();
               for (let r = 0; r < rayCount; r++) {
-                const norm = (r / (rayCount - 1)) - 0.5; // -0.5..+0.5
-                const sway = Math.sin(t * 0.55 + r * 1.3 + ph.seed) * 18;
-                const topX = mx + norm * 62;
-                const topY = Math.max(0, my - 28);
-                const botX = mx + norm * (w * 0.54) + sway;
-                const botY = horizonY + 26;
-                const topW = 14 + (r % 2) * 8;
-                const botW = 64 + (r % 3) * 26;
+                const norm = r / (rayCount - 1) - 0.5;
+                const sway = Math.sin(t * 0.42 + r * 1.15 + ph.seed) * 14;
+                const topX = mx + norm * 78;
+                const topY = Math.max(0, my - 42);
+                const botX = mx + norm * (w * 0.62) + sway;
+                const botY = horizonY + 34;
+                const topW = 16 + (r % 3) * 7;
+                const botW = 76 + (r % 3) * 30;
 
                 const rayGrad = c.createLinearGradient(topX, topY, botX, botY);
                 rayGrad.addColorStop(
                   0,
-                  `hsla(${hue + 16}, 100%, 92%, ${(env * 0.28).toFixed(3)})`,
+                  `hsla(${hue + 16}, 95%, 92%, ${(env * 0.21).toFixed(3)})`,
                 );
                 rayGrad.addColorStop(
-                  0.52,
-                  `hsla(${hue + 10}, 100%, 74%, ${(env * 0.16).toFixed(3)})`,
+                  0.45,
+                  `hsla(${hue + 10}, 92%, 74%, ${(env * 0.125).toFixed(3)})`,
                 );
-                rayGrad.addColorStop(1, `hsla(${hue + 4}, 100%, 58%, 0)`);
+                rayGrad.addColorStop(
+                  0.82,
+                  `hsla(${hue + 6}, 88%, 62%, ${(env * 0.055).toFixed(3)})`,
+                );
+                rayGrad.addColorStop(1, `hsla(${hue + 2}, 85%, 52%, 0)`);
 
                 c.fillStyle = rayGrad;
                 c.beginPath();
@@ -2448,91 +2563,99 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
                 c.closePath();
                 c.fill();
               }
-              // Broad warm golden reflection pool across River Thames
-              for (let s = 0; s < 14; s++) {
-                const frac = s / 14;
-                const ry = horizonY + 8 + frac * (h - horizonY) * 0.65;
-                const rw = (85 + frac * 170) * (0.85 + 0.15 * Math.sin(t * 1.9 + s));
-                const sway = Math.sin(t * 1.4 + s * 0.8) * 12;
-                c.fillStyle = `hsla(${hue + 14}, 100%, 78%, ${(env * (1 - frac) * 0.26).toFixed(3)})`;
-                c.fillRect(mx + sway - rw * 0.5, ry, rw, 2.8);
+              // Suspended golden dust motes drifting lazily through the sunbeams
+              for (let m = 0; m < 18; m++) {
+                const mf = ((m * 0.17 + p * 0.22) % 1);
+                const spread = (m % 7) / 6 - 0.5;
+                const dx = mx + spread * (70 + mf * w * 0.42) + Math.sin(t * 1.1 + m) * 8;
+                const dy = my + mf * Math.max(90, horizonY - my);
+                const ma = Math.sin(mf * Math.PI) * env * 0.46;
+                c.fillStyle = `hsla(${hue + 18}, 95%, 94%, ${ma.toFixed(3)})`;
+                c.beginPath();
+                c.arc(dx, dy, 1.2 + (m % 3) * 0.5, 0, Math.PI * 2);
+                c.fill();
+              }
+              // Liquid-amber waterline reflection along the Embankment
+              for (let s = 0; s < 16; s++) {
+                const frac = s / 16;
+                const ry = horizonY + 6 + frac * (h - horizonY) * 0.68;
+                const rw = (96 + frac * 190) * (0.88 + 0.12 * Math.sin(t * 1.5 + s));
+                const sway = Math.sin(t * 1.1 + s * 0.7) * 10;
+                c.fillStyle = `hsla(${hue + 14}, 96%, 78%, ${(env * (1 - frac) * 0.22).toFixed(3)})`;
+                c.fillRect(mx + sway - rw * 0.5, ry, rw, 2.2);
               }
               c.restore();
             } else if (ph.kind === "thames_mist_duet") {
-              // Rain + Fog -> Silvery Mist Veil Ribbons & River Tide Harmony
+              // Rain + Fog -> Silver-Gelatin Monochrome Mist Strata & Glassy River Reflections
               c.save();
-              for (let v = 0; v < 4; v++) {
+              for (let v = 0; v < 5; v++) {
                 const vy =
-                  my + (v - 1.5) * 34 + Math.sin(t * 0.9 + v * 1.7 + ph.seed) * 10;
-                const veilW = Math.max(span * 1.25, w * 0.42);
+                  my + (v - 2) * 28 + Math.sin(t * 0.65 + v * 1.5 + ph.seed) * 8;
+                const veilW = Math.max(span * 1.35, w * 0.48);
                 const vx0 = mx - veilW * 0.5;
                 const vx1 = mx + veilW * 0.5;
                 const vg = c.createLinearGradient(vx0, vy, vx1, vy);
-                vg.addColorStop(0, `hsla(${hue + 18}, 30%, 88%, 0)`);
+                vg.addColorStop(0, "hsla(38, 18%, 90%, 0)");
                 vg.addColorStop(
                   0.5,
-                  `hsla(${hue + 20}, 35%, 92%, ${(env * (0.24 - v * 0.03)).toFixed(3)})`,
+                  `hsla(38, 20%, 92%, ${(env * (0.17 - v * 0.018)).toFixed(3)})`,
                 );
-                vg.addColorStop(1, `hsla(${hue + 18}, 30%, 88%, 0)`);
+                vg.addColorStop(1, "hsla(38, 18%, 90%, 0)");
                 c.strokeStyle = vg;
-                c.lineWidth = 18 - v * 2.5;
+                c.lineWidth = 22 - v * 2.2;
                 c.lineCap = "round";
                 c.beginPath();
                 c.moveTo(vx0, vy);
                 c.bezierCurveTo(
-                  mx - veilW * 0.18,
-                  vy - 18 * Math.sin(t + v),
-                  mx + veilW * 0.18,
-                  vy + 18 * Math.cos(t + v),
+                  mx - veilW * 0.2,
+                  vy - 14 * Math.sin(t * 0.7 + v),
+                  mx + veilW * 0.2,
+                  vy + 14 * Math.cos(t * 0.7 + v),
                   vx1,
                   vy,
                 );
                 c.stroke();
               }
-              // Delicate diagonal silver rain-shimmer curtains falling from the veil
-              c.strokeStyle = `hsla(${hue + 22}, 45%, 94%, ${(env * 0.28).toFixed(3)})`;
-              c.lineWidth = 1.1;
-              for (let s = 0; s < 16; s++) {
-                const sx = mx + ((s / 15) - 0.5) * span * 1.1;
-                const sy = my + ((s * 29 + ph.age * 95) % Math.max(80, horizonY - my));
+              // Gossamer fine silver rain-nitrate threads catching mist light
+              c.strokeStyle = `hsla(40, 24%, 94%, ${(env * 0.24).toFixed(3)})`;
+              c.lineWidth = 0.85;
+              for (let s = 0; s < 22; s++) {
+                const sx = mx + (s / 21 - 0.5) * span * 1.25;
+                const sy = my + ((s * 31 + ph.age * 88) % Math.max(90, horizonY - my));
                 c.beginPath();
                 c.moveTo(sx, sy);
-                c.lineTo(sx - 6, sy + 24);
+                c.lineTo(sx - 5, sy + 28);
                 c.stroke();
               }
-              // Expanding silvery tidal ellipses across the River Thames
-              for (let r = 0; r < 3; r++) {
-                const rp = (p * 1.5 + r * 0.28) % 1;
-                const rx = (28 + rp * 185) * (1 + r * 0.12);
-                const ry = rx * 0.15;
-                const ra = (1 - rp) * env * 0.42;
-                c.strokeStyle = `hsla(${hue + 18}, 55%, 90%, ${ra.toFixed(3)})`;
-                c.lineWidth = 1.4;
-                c.beginPath();
-                c.ellipse(mx, horizonY + 34 + r * 14, rx, ry, 0, 0, Math.PI * 2);
-                c.stroke();
+              // Long-exposure silky silver water bands across the Thames
+              for (let r = 0; r < 10; r++) {
+                const frac = r / 10;
+                const ry = horizonY + 12 + frac * (h - horizonY) * 0.52;
+                const rw = 90 + frac * 180;
+                const sway = Math.sin(t * 0.9 + r * 1.1) * 14;
+                c.fillStyle = `hsla(40, 22%, 90%, ${(env * (1 - frac) * 0.19).toFixed(3)})`;
+                c.fillRect(mx + sway - rw * 0.5, ry, rw, 1.5);
               }
               c.restore();
             } else {
-              // unison_bloom -> Radiant Concentric Sky Tide
+              // unison_bloom -> Calm Concentric Sky Tide
               c.save();
               for (let r = 0; r < 3; r++) {
-                const rp = (p * 1.2 + r * 0.25) % 1;
-                const rad = 26 + rp * Math.max(135, span * 0.55);
-                const ra = (1 - rp) * env * 0.42;
-                c.strokeStyle = `hsla(${hue + 16}, 100%, 88%, ${ra.toFixed(3)})`;
-                c.lineWidth = 2.0 - r * 0.4;
+                const rp = (p * 1.1 + r * 0.26) % 1;
+                const rad = 28 + rp * Math.max(145, span * 0.58);
+                const ra = (1 - rp) * env * 0.34;
+                c.strokeStyle = `hsla(${hue + 16}, 90%, 88%, ${ra.toFixed(3)})`;
+                c.lineWidth = 1.6 - r * 0.35;
                 c.beginPath();
                 c.arc(mx, my, rad, 0, Math.PI * 2);
                 c.stroke();
               }
-              // Warm river echo below the meeting point
               for (let s = 0; s < 8; s++) {
                 const frac = s / 8;
                 const ry = horizonY + 10 + frac * (h - horizonY) * 0.42;
-                const rw = 44 + frac * 90;
-                c.fillStyle = `hsla(${hue + 14}, 100%, 80%, ${(env * (1 - frac) * 0.22).toFixed(3)})`;
-                c.fillRect(mx - rw * 0.5, ry, rw, 2.2);
+                const rw = 48 + frac * 96;
+                c.fillStyle = `hsla(${hue + 14}, 90%, 80%, ${(env * (1 - frac) * 0.18).toFixed(3)})`;
+                c.fillRect(mx - rw * 0.5, ry, rw, 1.8);
               }
               c.restore();
             }
@@ -2719,8 +2842,8 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
         drawRainUmbrellaWalkers(c, w, h, t, dt, d.smooth.rain);
         drawEmbankmentSunbathers(c, w, h, t, d.smooth.sun);
 
-        // Tactile edge flash recoil (screen blend)
-        if (d.screenRecoil > 0.02) {
+        // Tactile edge flash recoil (screen blend; softened in sensorySafe mode)
+        if (d.screenRecoil > 0.02 && !sensorySafeRef.current) {
           c.save();
           c.globalCompositeOperation = "screen";
           const rg = c.createRadialGradient(

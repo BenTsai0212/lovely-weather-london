@@ -8,6 +8,8 @@ export type PhenomenonKind =
   | "thames_mist_duet"
   | "unison_bloom";
 
+export type LandmarkInstrument = "big_ben" | "thames_foghorn";
+
 export interface PlayerIdentity {
   id: string;
   anchorX: number; // normalized 0.14..0.86
@@ -25,6 +27,8 @@ export interface EnsembleCastPayload {
   anchorY: number;
   hueShift: number;
   inputMode: InputComfortMode;
+  /** 0..1 expressive position on instrument (e.g. Rain Strings 0..8, Solar Bowl radius) */
+  pitchNorm?: number;
   fromBottomBreath?: boolean;
   shakeDir?: number;
 }
@@ -37,12 +41,35 @@ export interface EnsemblePingPayload {
   hueShift: number;
 }
 
+export interface EnsemblePassPayload {
+  fromUserId: string;
+  toUserId: string;
+  faction: Faction;
+  pitchNorm: number;
+  timestamp: number;
+}
+
+export interface EnsembleSpotlightPayload {
+  holderUserId: string;
+  instrument: LandmarkInstrument;
+  expiresAt: number;
+  rotationIndex: number;
+}
+
+export interface EnsembleLandmarkPlayPayload {
+  userId: string;
+  instrument: LandmarkInstrument;
+  anchorX: number;
+  anchorY: number;
+}
+
 export interface ResonanceBroadcastPayload {
   fromUserId: string;
   toUserId: string;
   fromFaction: Faction;
   toFaction: Faction;
   phenomenon: PhenomenonKind;
+  wasCaughtPass?: boolean;
   timestamp: number;
 }
 
@@ -65,7 +92,7 @@ function hashString(str: string): number {
 /**
  * Deterministic organic sky position & subtle warmth derived from anonymous userId.
  * No faction badges or geometric team symbols — players recognize their light through
- * 1:1 synchronous breathing, rising birth animation, and Call/Ping ripples.
+ * 1:1 synchronous breathing, rising birth animation, horizontal compass hint, and Ping.
  */
 export function getPlayerIdentity(userId: string): PlayerIdentity {
   const h = hashString(userId || "anon-london");
@@ -85,8 +112,19 @@ export function getPlayerIdentity(userId: string): PlayerIdentity {
 }
 
 /**
+ * Human-friendly horizontal sky cue for the phone compass strip so players
+ * immediately know where to glance when they look up at the big screen.
+ */
+export function formatSkyPositionHint(anchorX: number): string {
+  if (anchorX < 0.34) return "Left sky";
+  if (anchorX > 0.66) return "Right sky";
+  return "Centre sky";
+}
+
+/**
  * Virtual ensemble partner positioned across the Thames sky from the local player
- * so solo visitors can experience emergent co-created phenomena.
+ * so solo visitors can experience emergent co-created phenomena, passing ripples,
+ * and equitable spotlight rotation.
  */
 export function getCompanionIdentity(
   localIdentity: PlayerIdentity,
@@ -105,7 +143,7 @@ export function getCompanionIdentity(
 
 /**
  * Smart complementary element chooser for the solo Companion so one person
- * can naturally experience Sunshower Prism, Tyndall God Rays, Silver Mist Duet,
+ * can naturally experience Sunshower Prism, Golden Mist Rays, Silver Mist Duet,
  * and Unison Bloom as they explore different voices.
  */
 export function getCompanionResponseFaction(
@@ -118,6 +156,41 @@ export function getCompanionResponseFaction(
     fog: ["sun", "rain", "fog"],
   };
   return others[playerFaction][step % 3];
+}
+
+export interface LandmarkMeta {
+  instrument: LandmarkInstrument;
+  title: string;
+  actionLabel: string;
+  roomNotice: string;
+  phoneHint: string;
+}
+
+export const LANDMARK_INSTRUMENTS: Record<LandmarkInstrument, LandmarkMeta> = {
+  big_ben: {
+    instrument: "big_ben",
+    title: "Big Ben Chime",
+    actionLabel: "Ring Big Ben",
+    roomNotice: "Big Ben tolled across the room — answer in rain, mist, or light.",
+    phoneHint: "Rare solo in your palm · ring once to lead the room's next phrase.",
+  },
+  thames_foghorn: {
+    instrument: "thames_foghorn",
+    title: "Thames Foghorn",
+    actionLabel: "Sound Foghorn",
+    roomNotice: "A deep Thames foghorn called out — meet it across the water.",
+    phoneHint: "Rare solo in your palm · sound once to draw the room's attention.",
+  },
+};
+
+export function formatIncomingPassPrompt(faction: Faction): string {
+  if (faction === "rain") {
+    return "A drop of rain drifted into your palm — play now to blend.";
+  }
+  if (faction === "fog") {
+    return "A wisp of Thames mist reached your phone — answer to shape the light.";
+  }
+  return "A stray beam of London sun landed here — catch it with your instrument.";
 }
 
 /**
@@ -134,8 +207,8 @@ export function resolvePhenomenon(
   if (pair === "rain+sun") {
     const whispers = [
       "Sunshower. Someone brought rain, someone brought optimism.",
-      "A polite London rainbow — brewed from rain and stubborn sunlight.",
-      "Sunshower prism across the Thames. Very rare, don't blink.",
+      "A polite London prism — brewed from rain and stubborn sunlight.",
+      "Spectral mist across the Thames. Very rare, don't blink.",
     ];
     return {
       kind: "sunshower_prism",
@@ -173,7 +246,6 @@ export function resolvePhenomenon(
     };
   }
 
-  // Same-element unison resonance
   if (a === "rain") {
     return {
       kind: "unison_bloom",
@@ -213,7 +285,7 @@ export function getEnsembleCopy(
   const resTag =
     phenomenonCount > 0
       ? `${phenomenonCount} co-created ${phenomenonCount === 1 ? "wonder" : "wonders"}`
-      : "Cooperative sky · combine voices to create phenomena";
+      : "Cooperative sky · combine voices to conjure phenomena";
 
   if (dominant === "idle") {
     return {
@@ -227,7 +299,7 @@ export function getEnsembleCopy(
       advisory: `ENSEMBLE SKY · ${resTag.toUpperCase()}`,
       headline: "Shared drizzle. Rather civilised.",
       subline:
-        "Add sunlight to spark a Sunshower Prism, or mist for a Thames Foghorn Duet.",
+        "Add sunlight to spark a Sunshower Prism, or mist for a Silver Mist Duet.",
     };
   }
   if (dominant === "fog") {
@@ -235,7 +307,7 @@ export function getEnsembleCopy(
       advisory: `ENSEMBLE SKY · ${resTag.toUpperCase()}`,
       headline: "A polite London pea-souper.",
       subline:
-        "Meet the mist with sunlight for Golden God Rays, or rain for a Silver Duet.",
+        "Meet the mist with sunlight for Golden Mist Rays, or rain for a Silver Duet.",
     };
   }
   if (dominant === "sun") {
@@ -267,15 +339,15 @@ export const VOICE_INSTRUMENTS: Record<Faction, VoiceInstrumentMeta> = {
     faction: "rain",
     instrumentName: "Rain Strings",
     shortLabel: "Rain",
-    tagline: "Plucked drizzle filaments & river ripples",
-    gestureHint: "Stroke across the strings, tap lightly, or tilt softly",
+    tagline: "9-string D-pentatonic rain harp",
+    gestureHint: "Stroke across the 9 strings, tap lightly, or tilt softly",
     mixHint: "Meets Sun → Sunshower Prism · Meets Fog → Silver Mist Duet",
   },
   fog: {
     faction: "fog",
     instrumentName: "Mist Chamber",
     shortLabel: "Fog",
-    tagline: "Low Thames resonance & drifting cloud breath",
+    tagline: "Resonant Thames mist & breath flute",
     gestureHint: "Exhale softly, hum, or rest your finger in the chamber",
     mixHint: "Meets Sun → Golden Mist Rays · Meets Rain → Silver Mist Duet",
   },
@@ -284,7 +356,7 @@ export const VOICE_INSTRUMENTS: Record<Faction, VoiceInstrumentMeta> = {
     instrumentName: "Solar Bowl",
     shortLabel: "Sun",
     tagline: "Warm sodium-amber singing bowl harmonics",
-    gestureHint: "Press gently, trace slow circles, or tilt to pour light",
+    gestureHint: "Press gently, trace from centre to rim, or tilt softly",
     mixHint: "Meets Rain → Sunshower Prism · Meets Fog → Golden Mist Rays",
   },
 };

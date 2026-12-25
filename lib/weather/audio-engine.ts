@@ -1,4 +1,4 @@
-import type { PhenomenonKind } from "@/lib/weather/ensemble";
+import type { LandmarkInstrument, PhenomenonKind } from "@/lib/weather/ensemble";
 import type { DemoTuning } from "@/lib/weather/tuning";
 import type { Faction, WeatherShares } from "@/lib/weather/types";
 
@@ -819,6 +819,294 @@ export class MuseumAudioEngine {
   }
 
   /**
+   * Expressive pocket-instrument synthesizer for Cooperative Ensemble mode.
+   * Implements Wessel & Wright's "low entry fee, no ceiling on virtuosity":
+   * - rain (Rain Strings): 9-note D-major pentatonic harp scale mapped to strumPos (0..1)
+   * - sun (Solar Bowl): continuous singing-bowl harmonic brightness mapped to radiusNorm (0..1)
+   * - fog (Mist Chamber): airy resonant breath-flute fifth mapped to depth (0..1)
+   * Automatically applies room-size ducking so 15+ phones form a gentle distributed orchestra.
+   */
+  public playEnsembleInstrumentNote(
+    faction: Faction,
+    pitchNorm = 0.5,
+    panNorm = 0.5,
+    roomSize = 1,
+    isLocalPhone = false,
+  ): void {
+    if (!this.ready || !this.ctx || !this.soundEnabled || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const clampedPitch = Math.max(0, Math.min(1, pitchNorm));
+    // Auto Ensemble Ducking: keeps crowded rooms lush rather than chaotic
+    const duck =
+      (isLocalPhone ? 0.92 : 0.78) /
+      Math.sqrt(Math.max(1, roomSize * 0.52));
+
+    let dest: AudioNode = this.sfxBus;
+    if (typeof ctx.createStereoPanner === "function") {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.72, Math.min(0.72, (panNorm - 0.5) * 1.3));
+      panner.connect(this.sfxBus);
+      if (this.reverbNode) {
+        const revSend = ctx.createGain();
+        revSend.gain.value = isLocalPhone ? 0.32 : 0.58;
+        panner.connect(revSend);
+        revSend.connect(this.reverbNode);
+      }
+      dest = panner;
+    }
+
+    if (faction === "rain") {
+      // 9-string D-major pentatonic harp: D4 E4 Fs4 A4 B4 D5 E5 Fs5 A5
+      const scale = [
+        NOTE.D4,
+        NOTE.E4,
+        NOTE.Fs4,
+        NOTE.A4,
+        NOTE.B4,
+        NOTE.D5,
+        NOTE.E5,
+        NOTE.Fs5,
+        NOTE.A5,
+      ];
+      const idx = Math.min(
+        scale.length - 1,
+        Math.max(0, Math.round(clampedPitch * (scale.length - 1))),
+      );
+      const baseFreq = scale[idx];
+
+      // Fundamental harp pluck
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(baseFreq, now);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(baseFreq * 5.2, now);
+      lp.frequency.exponentialRampToValueAtTime(baseFreq * 1.4, now + 0.85);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(0.14 * duck, now + 0.009);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 1.15);
+
+      osc.connect(lp);
+      lp.connect(env);
+      env.connect(dest);
+      osc.start(now);
+      osc.stop(now + 1.2);
+
+      // Delicate upper octave crystalline water glint
+      const overtone = ctx.createOscillator();
+      overtone.type = "sine";
+      overtone.frequency.setValueAtTime(baseFreq * 2, now);
+      const oEnv = ctx.createGain();
+      oEnv.gain.setValueAtTime(0.0001, now);
+      oEnv.gain.linearRampToValueAtTime(0.042 * duck, now + 0.007);
+      oEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+      overtone.connect(oEnv);
+      oEnv.connect(dest);
+      overtone.start(now);
+      overtone.stop(now + 0.52);
+      return;
+    }
+
+    if (faction === "sun") {
+      // Singing Bowl: centre = warm D4+A4, outer rim = radiant D5+Fs5+A5 shimmer
+      const coreNotes =
+        clampedPitch < 0.35
+          ? [NOTE.D4, NOTE.A4, NOTE.Fs5]
+          : clampedPitch < 0.72
+            ? [NOTE.A4, NOTE.D5, NOTE.Fs5]
+            : [NOTE.D5, NOTE.Fs5, NOTE.A5];
+
+      coreNotes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        // Subtle singing-bowl beating detune
+        osc.frequency.setValueAtTime(freq * (i === 1 ? 1.0025 : 1), now);
+
+        const env = ctx.createGain();
+        const peak = (i === 0 ? 0.085 : 0.048) * duck;
+        const dur = 1.65 - i * 0.2;
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(peak, now + 0.14 + i * 0.04);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+        osc.connect(env);
+        env.connect(dest);
+        osc.start(now);
+        osc.stop(now + dur + 0.06);
+      });
+      return;
+    }
+
+    // fog (Mist Chamber): gentle breathy wind-flute fifth
+    const breathNotes = [NOTE.D4, NOTE.A4, NOTE.E5];
+    breathNotes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now);
+      const env = ctx.createGain();
+      const peak = (i === 0 ? 0.06 : 0.036) * duck * (0.75 + clampedPitch * 0.4);
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(peak, now + 0.26);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 1.55);
+      osc.connect(env);
+      env.connect(dest);
+      osc.start(now);
+      osc.stop(now + 1.62);
+    });
+
+    if (this.noiseBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      src.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(580 + clampedPitch * 780, now);
+      bp.Q.value = 3.2;
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(0.0001, now);
+      nEnv.gain.linearRampToValueAtTime(0.048 * duck, now + 0.18);
+      nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 1.1);
+      src.connect(bp);
+      bp.connect(nEnv);
+      nEnv.connect(dest);
+      src.start(now);
+      src.stop(now + 1.15);
+    }
+  }
+
+  /**
+   * Whisper-delicate crystal echo played on a receiving phone when another
+   * player's weather impulse drifts across the room into their palm.
+   */
+  public triggerIncomingPassChime(faction: Faction, panNorm = 0.5): void {
+    if (!this.ready || !this.ctx || !this.soundEnabled || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    let dest: AudioNode = this.sfxBus;
+    if (typeof ctx.createStereoPanner === "function") {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.6, Math.min(0.6, (panNorm - 0.5) * 1.1));
+      panner.connect(this.sfxBus);
+      dest = panner;
+    }
+
+    const pair =
+      faction === "rain"
+        ? [NOTE.E6, NOTE.A5]
+        : faction === "fog"
+          ? [NOTE.D5, NOTE.A5]
+          : [NOTE.Fs5, NOTE.D6];
+
+    pair.forEach((freq, idx) => {
+      const start = now + idx * 0.085;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, start);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime(0.042, start + 0.02);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + 0.65);
+
+      osc.connect(env);
+      env.connect(dest);
+      osc.start(start);
+      osc.stop(start + 0.7);
+    });
+  }
+
+  /**
+   * Rare London Landmark Solo synthesizer for Equitable Spotlight Rotation:
+   * - big_ben: resonant Westminster bell harmonic cluster
+   * - thames_foghorn: warm deep Thames brass fifth
+   */
+  public triggerLandmarkSolo(
+    instrument: LandmarkInstrument,
+    panNorm = 0.5,
+  ): void {
+    if (!this.ready || !this.ctx || !this.soundEnabled || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    let dest: AudioNode = this.sfxBus;
+    if (typeof ctx.createStereoPanner === "function") {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.65, Math.min(0.65, (panNorm - 0.5) * 1.1));
+      panner.connect(this.sfxBus);
+      if (this.reverbNode) {
+        const revSend = ctx.createGain();
+        revSend.gain.value = 0.85;
+        panner.connect(revSend);
+        revSend.connect(this.reverbNode);
+      }
+      dest = panner;
+    }
+
+    if (instrument === "big_ben") {
+      const partials: Array<[number, number, number]> = [
+        [NOTE.D3, 0.09, 3.8],
+        [NOTE.D4, 0.11, 3.3],
+        [NOTE.A4, 0.075, 2.7],
+        [NOTE.E5, 0.055, 2.2],
+        [NOTE.Fs5, 0.048, 1.8],
+      ];
+      partials.forEach(([freq, peak, dur], i) => {
+        const start = now + i * 0.015;
+        const osc = ctx.createOscillator();
+        osc.type = i < 2 ? "triangle" : "sine";
+        osc.frequency.setValueAtTime(freq, start);
+
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, start);
+        env.gain.linearRampToValueAtTime(peak, start + 0.02);
+        env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+        osc.connect(env);
+        env.connect(dest);
+        osc.start(start);
+        osc.stop(start + dur + 0.08);
+      });
+      return;
+    }
+
+    // thames_foghorn: warm cinematic river horn fifth
+    const hornNotes: Array<[number, number]> = [
+      [NOTE.D2, 0.095],
+      [NOTE.A2, 0.075],
+      [NOTE.D3, 0.06],
+    ];
+    hornNotes.forEach(([freq, peak]) => {
+      const osc = ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.linearRampToValueAtTime(freq * 0.992, now + 2.8);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(240, now);
+      lp.frequency.linearRampToValueAtTime(480, now + 0.6);
+      lp.frequency.exponentialRampToValueAtTime(190, now + 2.9);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(peak, now + 0.42);
+      env.gain.setValueAtTime(peak * 0.85, now + 1.6);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 3.1);
+
+      osc.connect(lp);
+      lp.connect(env);
+      env.connect(dest);
+      osc.start(now);
+      osc.stop(now + 3.2);
+    });
+  }
+
+  /**
    * Pure Sky-inspired crystalline harmonic call when a player pings their own
    * luminous node ("here I am in the sky").
    */
@@ -874,10 +1162,11 @@ export class MuseumAudioEngine {
   public triggerResonanceChime(
     panNorm = 0.5,
     kind: PhenomenonKind = "unison_bloom",
+    delaySec = 0,
   ): void {
     if (!this.ready || !this.ctx || !this.soundEnabled || !this.sfxBus) return;
     const ctx = this.ctx;
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + Math.max(0, delaySec);
 
     // Gentle rate-limit so simultaneous room resonances bloom smoothly without clipping
     const recent = this.sfxTriggerTimes.filter((t) => now - t < 0.45);

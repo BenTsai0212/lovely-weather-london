@@ -6,7 +6,11 @@ import { createClient } from "@/lib/supabase/client";
 import { normalizeShares, resolveDominantWeather } from "@/lib/weather/copy";
 import type {
   EnsembleCastPayload,
+  EnsembleLandmarkPlayPayload,
+  EnsemblePassPayload,
   EnsemblePingPayload,
+  EnsembleSpotlightPayload,
+  LandmarkInstrument,
   PhenomenonKind,
   ResonanceBroadcastPayload,
 } from "@/lib/weather/ensemble";
@@ -87,6 +91,9 @@ interface UseWeatherRoomOptions {
   }) => void;
   onEnsembleCast?: (payload: EnsembleCastPayload) => void;
   onEnsemblePing?: (payload: EnsemblePingPayload) => void;
+  onEnsemblePass?: (payload: EnsemblePassPayload) => void;
+  onEnsembleSpotlight?: (payload: EnsembleSpotlightPayload) => void;
+  onLandmarkPlay?: (payload: EnsembleLandmarkPlayPayload) => void;
   onResonance?: (payload: ResonanceBroadcastPayload) => void;
   onBattleStart?: (payload: BattleBroadcastStart) => void;
   onBattleCancel?: () => void;
@@ -108,6 +115,9 @@ export interface WeatherRoomState {
   enqueueCast: (faction: Faction, intensityDelta?: number) => void;
   broadcastEnsembleCast: (payload: EnsembleCastPayload) => void;
   broadcastEnsemblePing: (payload: EnsemblePingPayload) => void;
+  broadcastEnsemblePass: (payload: EnsemblePassPayload) => void;
+  broadcastEnsembleSpotlight: (payload: EnsembleSpotlightPayload) => void;
+  broadcastLandmarkPlay: (payload: EnsembleLandmarkPlayPayload) => void;
   broadcastResonance: (payload: ResonanceBroadcastPayload) => void;
   broadcastBattleStart: (payload: BattleBroadcastStart) => void;
   broadcastBattleCancel: () => void;
@@ -117,6 +127,10 @@ export interface WeatherRoomState {
 
 function isFaction(v: unknown): v is Faction {
   return v === "rain" || v === "fog" || v === "sun";
+}
+
+function isLandmarkInstrument(v: unknown): v is LandmarkInstrument {
+  return v === "big_ben" || v === "thames_foghorn";
 }
 
 function isPhenomenonKind(v: unknown): v is PhenomenonKind {
@@ -136,6 +150,9 @@ export function useWeatherRoom({
   onRemoteCast,
   onEnsembleCast,
   onEnsemblePing,
+  onEnsemblePass,
+  onEnsembleSpotlight,
+  onLandmarkPlay,
   onResonance,
   onBattleStart,
   onBattleCancel,
@@ -171,6 +188,9 @@ export function useWeatherRoom({
     onRemoteCast,
     onEnsembleCast,
     onEnsemblePing,
+    onEnsemblePass,
+    onEnsembleSpotlight,
+    onLandmarkPlay,
     onResonance,
     onBattleStart,
     onBattleCancel,
@@ -180,6 +200,9 @@ export function useWeatherRoom({
     onRemoteCast,
     onEnsembleCast,
     onEnsemblePing,
+    onEnsemblePass,
+    onEnsembleSpotlight,
+    onLandmarkPlay,
     onResonance,
     onBattleStart,
     onBattleCancel,
@@ -419,6 +442,7 @@ export function useWeatherRoom({
             anchorY: p.anchorY,
             hueShift: typeof p.hueShift === "number" ? p.hueShift : 0,
             inputMode: p.inputMode ?? "auto",
+            pitchNorm: typeof p.pitchNorm === "number" ? p.pitchNorm : undefined,
             fromBottomBreath: Boolean(p.fromBottomBreath),
             shakeDir: typeof p.shakeDir === "number" ? p.shakeDir : undefined,
           });
@@ -441,6 +465,56 @@ export function useWeatherRoom({
           });
         }
       })
+      .on("broadcast", { event: "ensemble_pass" }, ({ payload }) => {
+        if (cancelled || !payload) return;
+        const p = payload as Partial<EnsemblePassPayload>;
+        if (
+          typeof p.fromUserId === "string" &&
+          typeof p.toUserId === "string" &&
+          isFaction(p.faction)
+        ) {
+          callbacksRef.current.onEnsemblePass?.({
+            fromUserId: p.fromUserId,
+            toUserId: p.toUserId,
+            faction: p.faction,
+            pitchNorm: typeof p.pitchNorm === "number" ? p.pitchNorm : 0.5,
+            timestamp: typeof p.timestamp === "number" ? p.timestamp : Date.now(),
+          });
+        }
+      })
+      .on("broadcast", { event: "ensemble_spotlight" }, ({ payload }) => {
+        if (cancelled || !payload) return;
+        const p = payload as Partial<EnsembleSpotlightPayload>;
+        if (
+          typeof p.holderUserId === "string" &&
+          isLandmarkInstrument(p.instrument) &&
+          typeof p.expiresAt === "number"
+        ) {
+          callbacksRef.current.onEnsembleSpotlight?.({
+            holderUserId: p.holderUserId,
+            instrument: p.instrument,
+            expiresAt: p.expiresAt,
+            rotationIndex: typeof p.rotationIndex === "number" ? p.rotationIndex : 0,
+          });
+        }
+      })
+      .on("broadcast", { event: "ensemble_landmark_play" }, ({ payload }) => {
+        if (cancelled || !payload) return;
+        const p = payload as Partial<EnsembleLandmarkPlayPayload>;
+        if (
+          typeof p.userId === "string" &&
+          isLandmarkInstrument(p.instrument) &&
+          typeof p.anchorX === "number" &&
+          typeof p.anchorY === "number"
+        ) {
+          callbacksRef.current.onLandmarkPlay?.({
+            userId: p.userId,
+            instrument: p.instrument,
+            anchorX: p.anchorX,
+            anchorY: p.anchorY,
+          });
+        }
+      })
       .on("broadcast", { event: "ensemble_resonance" }, ({ payload }) => {
         if (cancelled || !payload) return;
         const p = payload as Partial<ResonanceBroadcastPayload>;
@@ -457,6 +531,7 @@ export function useWeatherRoom({
             fromFaction: p.fromFaction,
             toFaction: p.toFaction,
             phenomenon: p.phenomenon,
+            wasCaughtPass: Boolean(p.wasCaughtPass),
             timestamp: typeof p.timestamp === "number" ? p.timestamp : Date.now(),
           });
         }
@@ -618,6 +693,36 @@ export function useWeatherRoom({
     });
   }, []);
 
+  const broadcastEnsemblePass = useCallback((payload: EnsemblePassPayload) => {
+    void channelRef.current?.send({
+      type: "broadcast",
+      event: "ensemble_pass",
+      payload,
+    });
+  }, []);
+
+  const broadcastEnsembleSpotlight = useCallback(
+    (payload: EnsembleSpotlightPayload) => {
+      void channelRef.current?.send({
+        type: "broadcast",
+        event: "ensemble_spotlight",
+        payload,
+      });
+    },
+    [],
+  );
+
+  const broadcastLandmarkPlay = useCallback(
+    (payload: EnsembleLandmarkPlayPayload) => {
+      void channelRef.current?.send({
+        type: "broadcast",
+        event: "ensemble_landmark_play",
+        payload,
+      });
+    },
+    [],
+  );
+
   const broadcastResonance = useCallback(
     (payload: ResonanceBroadcastPayload) => {
       void channelRef.current?.send({
@@ -740,6 +845,9 @@ export function useWeatherRoom({
     enqueueCast,
     broadcastEnsembleCast,
     broadcastEnsemblePing,
+    broadcastEnsemblePass,
+    broadcastEnsembleSpotlight,
+    broadcastLandmarkPlay,
     broadcastResonance,
     broadcastBattleStart,
     broadcastBattleCancel,
