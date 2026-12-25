@@ -1192,6 +1192,7 @@ export function EnsembleStage() {
         targetShares={room.shares}
         tuningRef={tuningRef}
         sensorySafe
+        shaderSky
         onAutoLightning={() => {
           sceneRef.current?.triggerLightning();
           audioRef.current?.triggerDistantThunder();

@@ -6,6 +6,7 @@ import {
   useImperativeHandle,
   useRef,
 } from "react";
+import { GlslAtmosphereRenderer } from "@/lib/weather/glsl-atmosphere";
 import {
   computeWeatherIntensity,
   type DemoTuning,
@@ -75,6 +76,8 @@ interface LondonCanvasProps {
   tuningRef: React.MutableRefObject<DemoTuning>;
   /** When true, suppresses sudden lightning/recoil flashes for calm, sensory-safe viewing */
   sensorySafe?: boolean;
+  /** When true, replaces Canvas 2D sky & geometric phenomenon overlays with real-time WebGL GLSL fluid atmosphere (Route B) */
+  shaderSky?: boolean;
   onAutoLightning?: () => void;
   onAutoFoghorn?: () => void;
   onFrameTick?: (power: WeatherShares, smooth: WeatherShares) => void;
@@ -252,6 +255,7 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
       targetShares,
       tuningRef,
       sensorySafe = false,
+      shaderSky = false,
       onAutoLightning,
       onAutoFoghorn,
       onFrameTick,
@@ -267,6 +271,8 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
     targetSharesRef.current = targetShares;
     const sensorySafeRef = useRef<boolean>(sensorySafe);
     sensorySafeRef.current = sensorySafe;
+    const shaderSkyRef = useRef<boolean>(shaderSky);
+    shaderSkyRef.current = shaderSky;
 
     const callbacksRef = useRef({
       onAutoLightning,
@@ -540,6 +546,21 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
+
+      // Optional real-time WebGL GLSL fluid atmosphere renderer (Ensemble Route B only; untouched on /)
+      const glslAtmosphere = shaderSkyRef.current
+        ? new GlslAtmosphereRenderer()
+        : null;
+      const smoothShader = {
+        prism: 0,
+        rays: 0,
+        mistDuet: 0,
+        unison: 0,
+        bigBen: 0,
+        foghorn: 0,
+        focusX: 0.5,
+        focusY: 0.34,
+      };
 
       // Exact 160x160 amber film grain texture from reference prototype
       const grainCanvas = document.createElement("canvas");
@@ -1822,7 +1843,7 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
               c.stroke();
             }
           } else if (fx.type === "fog") {
-            if (p < 0.28 && !fx.fromBottom) {
+            if (p < 0.28 && !fx.fromBottom && !shaderSkyRef.current) {
               const wp = p / 0.28;
               const dir = Math.sign(fx.vx) || 1;
               c.strokeStyle = `hsla(${hue + 8}, 100%, 76%, ${(Math.sin(wp * Math.PI) * (fx.isLocal ? 0.55 : 0.28)).toFixed(3)})`;
@@ -1885,16 +1906,18 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
             c.beginPath();
             c.arc(fx.x, fx.y, coreR, 0, Math.PI * 2);
             c.fill();
-            c.strokeStyle = `hsla(${hue + 12}, 100%, 84%, ${(ease * 0.72).toFixed(3)})`;
-            c.lineWidth = 1.6;
-            for (const ray of fx.rays) {
-              const ang = ray.ang + rot;
-              const r0 = 8 + p * 18;
-              const r1 = r0 + ray.len * (0.4 + p * 0.85);
-              c.beginPath();
-              c.moveTo(fx.x + Math.cos(ang) * r0, fx.y + Math.sin(ang) * r0);
-              c.lineTo(fx.x + Math.cos(ang) * r1, fx.y + Math.sin(ang) * r1);
-              c.stroke();
+            if (!shaderSkyRef.current) {
+              c.strokeStyle = `hsla(${hue + 12}, 100%, 84%, ${(ease * 0.72).toFixed(3)})`;
+              c.lineWidth = 1.6;
+              for (const ray of fx.rays) {
+                const ang = ray.ang + rot;
+                const r0 = 8 + p * 18;
+                const r1 = r0 + ray.len * (0.4 + p * 0.85);
+                c.beginPath();
+                c.moveTo(fx.x + Math.cos(ang) * r0, fx.y + Math.sin(ang) * r0);
+                c.lineTo(fx.x + Math.cos(ang) * r1, fx.y + Math.sin(ang) * r1);
+                c.stroke();
+              }
             }
           }
         }
@@ -1971,160 +1994,272 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
         c.save();
         c.scale(DPR, DPR);
 
-        // A. SODIUM SKY
-        const skyBright =
-          0.22 + sunP * 0.56 + fogP * 0.3 - rainP * 0.22 + d.sunFriction * 0.14;
-        const skyGrad = c.createLinearGradient(0, 0, 0, horizonY);
-        skyGrad.addColorStop(
-          0,
-          `hsl(${hue - 8}, 90%, ${Math.max(1, Math.round(3 + sunP * 11 + fogP * 14 - rainP * 2 + flash * 22))}%)`,
+        const usingShaderSky = Boolean(
+          shaderSkyRef.current && glslAtmosphere?.ready,
         );
-        skyGrad.addColorStop(
-          0.52,
-          `hsl(${hue - 2}, 96%, ${Math.max(4, Math.round(11 + skyBright * 32 + fogP * 10 + flash * 30))}%)`,
-        );
-        skyGrad.addColorStop(
-          1,
-          `hsl(${hue + 5}, 100%, ${Math.max(10, Math.round(22 + skyBright * 48 + flash * 28))}%)`,
-        );
-        c.fillStyle = skyGrad;
-        c.fillRect(0, 0, w, horizonY + 2);
-
-        if (flash > 0.02) {
-          c.save();
-          c.globalCompositeOperation = "screen";
-          const lg = c.createRadialGradient(
-            w * 0.78,
-            horizonY * 0.45,
-            0,
-            w * 0.78,
-            horizonY * 0.45,
-            w * 0.48,
-          );
-          lg.addColorStop(
-            0,
-            `hsla(${hue + 14}, 100%, 92%, ${(flash * 0.72).toFixed(3)})`,
-          );
-          lg.addColorStop(
-            0.45,
-            `hsla(${hue + 6}, 100%, 66%, ${(flash * 0.34).toFixed(3)})`,
-          );
-          lg.addColorStop(1, `hsla(${hue}, 100%, 40%, 0)`);
-          c.fillStyle = lg;
-          c.fillRect(0, 0, w, horizonY + 2);
-          c.restore();
-        }
-
-        // B. SODIUM SUN + 18 ROTATING GOD-RAYS + CORONA
         const sunX = w * 0.5;
         const sunY = horizonY - h * (0.14 + sunP * 0.05);
-        const baseR =
-          Math.min(w, h) *
-          (TUNING.visual.sunBaseRadius +
-            sunP * TUNING.visual.sunGrowth +
-            d.sunPulse * 0.028 +
-            d.sunFriction * 0.03);
 
-        const rayStrength =
-          Math.max(
-            0.05,
-            sunP * TUNING.visual.sunRayIntensity +
-              d.sunPulse * 0.35 +
-              d.sunFriction * 0.3,
-          ) *
-          (1 - fogP * 0.55);
-        if (rayStrength > 0.04) {
-          c.save();
-          c.translate(sunX, sunY);
-          c.rotate(t * 0.065);
-          c.globalCompositeOperation = "screen";
-          for (let i = 0; i < 18; i++) {
-            const ang = (i / 18) * Math.PI * 2;
-            const spread = 0.055 + 0.03 * Math.sin(t * 0.7 + i);
-            const rLen = Math.max(w, h) * (0.55 + sunP * 0.55);
-            const rg = c.createRadialGradient(0, 0, baseR * 0.4, 0, 0, rLen);
-            rg.addColorStop(
-              0,
-              `hsla(${hue + 10}, 100%, 78%, ${(rayStrength * 0.24).toFixed(3)})`,
-            );
-            rg.addColorStop(
-              0.45,
-              `hsla(${hue + 2}, 100%, 56%, ${(rayStrength * 0.11).toFixed(3)})`,
-            );
-            rg.addColorStop(1, `hsla(${hue}, 100%, 40%, 0)`);
-            c.fillStyle = rg;
-            c.beginPath();
-            c.moveTo(0, 0);
-            c.arc(0, 0, rLen, ang - spread, ang + spread);
-            c.closePath();
-            c.fill();
+        if (usingShaderSky && glslAtmosphere) {
+          // Advance phenomenon & landmark lifecycles and feed smooth target envelopes into GLSL uniforms
+          let targetPrism = 0;
+          let targetRays = 0;
+          let targetMistDuet = 0;
+          let targetUnison = 0;
+          let targetFocusX = 0.5;
+          let targetFocusY = 0.34;
+          let focusWeight = 0;
+
+          for (let i = d.phenomena.length - 1; i >= 0; i--) {
+            const ph = d.phenomena[i];
+            ph.age += dt;
+            const p = ph.age / ph.maxAge;
+            if (p >= 1) {
+              d.phenomena.splice(i, 1);
+              continue;
+            }
+            const env =
+              p < 0.18
+                ? Math.sin((p / 0.18) * (Math.PI * 0.5))
+                : p > 0.66
+                  ? Math.max(0, Math.cos(((p - 0.66) / 0.34) * (Math.PI * 0.5)))
+                  : 1;
+            const mx = (ph.fromX + ph.toX) * 0.5;
+            const my = Math.max(0.14, Math.min(ph.fromY, ph.toY) - ph.archLift * 0.5);
+            targetFocusX =
+              focusWeight === 0
+                ? mx
+                : (targetFocusX * focusWeight + mx * env) / (focusWeight + env);
+            targetFocusY =
+              focusWeight === 0
+                ? my
+                : (targetFocusY * focusWeight + my * env) / (focusWeight + env);
+            focusWeight += env;
+
+            if (ph.kind === "sunshower_prism") {
+              targetPrism = Math.max(targetPrism, env);
+            } else if (ph.kind === "tyndall_rays") {
+              targetRays = Math.max(targetRays, env);
+            } else if (ph.kind === "thames_mist_duet") {
+              targetMistDuet = Math.max(targetMistDuet, env);
+            } else {
+              targetUnison = Math.max(targetUnison, env);
+            }
           }
+
+          let targetBigBen = 0;
+          let targetFoghorn = 0;
+          for (let i = d.landmarkPulses.length - 1; i >= 0; i--) {
+            const lp = d.landmarkPulses[i];
+            lp.age += dt;
+            const p = lp.age / lp.maxAge;
+            if (p >= 1) {
+              d.landmarkPulses.splice(i, 1);
+              continue;
+            }
+            const env =
+              p < 0.16
+                ? p / 0.16
+                : Math.pow(Math.max(0, 1 - (p - 0.16) / 0.84), 1.35);
+            if (lp.instrument === "big_ben") {
+              targetBigBen = Math.max(targetBigBen, env);
+            } else {
+              targetFoghorn = Math.max(targetFoghorn, env);
+            }
+          }
+
+          const blend = Math.min(1, dt * 3.8);
+          smoothShader.prism += (targetPrism - smoothShader.prism) * blend;
+          smoothShader.rays += (targetRays - smoothShader.rays) * blend;
+          smoothShader.mistDuet +=
+            (targetMistDuet - smoothShader.mistDuet) * blend;
+          smoothShader.unison += (targetUnison - smoothShader.unison) * blend;
+          smoothShader.bigBen += (targetBigBen - smoothShader.bigBen) * blend;
+          smoothShader.foghorn += (targetFoghorn - smoothShader.foghorn) * blend;
+          if (focusWeight > 0.01) {
+            smoothShader.focusX += (targetFocusX - smoothShader.focusX) * blend;
+            smoothShader.focusY += (targetFocusY - smoothShader.focusY) * blend;
+          }
+
+          const glFrame = glslAtmosphere.render({
+            width: w,
+            height: h,
+            time: t,
+            rain: rainP,
+            fog: fogP,
+            sun: sunP,
+            sunPulse: d.sunPulse,
+            prism: smoothShader.prism,
+            rays: smoothShader.rays,
+            mistDuet: smoothShader.mistDuet,
+            unison: smoothShader.unison,
+            bigBen: smoothShader.bigBen,
+            foghorn: smoothShader.foghorn,
+            sharedWarmth: d.sharedWarmth,
+            focusX: smoothShader.focusX,
+            focusY: smoothShader.focusY,
+            horizonFrac: horizonY / Math.max(1, h),
+          });
+          if (glFrame) {
+            c.drawImage(glFrame, 0, 0, w, h);
+          }
+
+          // B2. SUN: Silhouetted Bird Flocks Crossing the Solar Disc
+          drawSunBirdFlock(c, w, h, sunY, t, dt, d.smooth.sun);
+        } else {
+          // A. SODIUM SKY (Original Canvas 2D Battle mode & WebGL fallback)
+          const skyBright =
+            0.22 + sunP * 0.56 + fogP * 0.3 - rainP * 0.22 + d.sunFriction * 0.14;
+          const skyGrad = c.createLinearGradient(0, 0, 0, horizonY);
+          skyGrad.addColorStop(
+            0,
+            `hsl(${hue - 8}, 90%, ${Math.max(1, Math.round(3 + sunP * 11 + fogP * 14 - rainP * 2 + flash * 22))}%)`,
+          );
+          skyGrad.addColorStop(
+            0.52,
+            `hsl(${hue - 2}, 96%, ${Math.max(4, Math.round(11 + skyBright * 32 + fogP * 10 + flash * 30))}%)`,
+          );
+          skyGrad.addColorStop(
+            1,
+            `hsl(${hue + 5}, 100%, ${Math.max(10, Math.round(22 + skyBright * 48 + flash * 28))}%)`,
+          );
+          c.fillStyle = skyGrad;
+          c.fillRect(0, 0, w, horizonY + 2);
+
+          if (flash > 0.02) {
+            c.save();
+            c.globalCompositeOperation = "screen";
+            const lg = c.createRadialGradient(
+              w * 0.78,
+              horizonY * 0.45,
+              0,
+              w * 0.78,
+              horizonY * 0.45,
+              w * 0.48,
+            );
+            lg.addColorStop(
+              0,
+              `hsla(${hue + 14}, 100%, 92%, ${(flash * 0.72).toFixed(3)})`,
+            );
+            lg.addColorStop(
+              0.45,
+              `hsla(${hue + 6}, 100%, 66%, ${(flash * 0.34).toFixed(3)})`,
+            );
+            lg.addColorStop(1, `hsla(${hue}, 100%, 40%, 0)`);
+            c.fillStyle = lg;
+            c.fillRect(0, 0, w, horizonY + 2);
+            c.restore();
+          }
+
+          // B. SODIUM SUN + 18 ROTATING GOD-RAYS + CORONA
+          const baseR =
+            Math.min(w, h) *
+            (TUNING.visual.sunBaseRadius +
+              sunP * TUNING.visual.sunGrowth +
+              d.sunPulse * 0.028 +
+              d.sunFriction * 0.03);
+
+          const rayStrength =
+            Math.max(
+              0.05,
+              sunP * TUNING.visual.sunRayIntensity +
+                d.sunPulse * 0.35 +
+                d.sunFriction * 0.3,
+            ) *
+            (1 - fogP * 0.55);
+          if (rayStrength > 0.04) {
+            c.save();
+            c.translate(sunX, sunY);
+            c.rotate(t * 0.065);
+            c.globalCompositeOperation = "screen";
+            for (let i = 0; i < 18; i++) {
+              const ang = (i / 18) * Math.PI * 2;
+              const spread = 0.055 + 0.03 * Math.sin(t * 0.7 + i);
+              const rLen = Math.max(w, h) * (0.55 + sunP * 0.55);
+              const rg = c.createRadialGradient(0, 0, baseR * 0.4, 0, 0, rLen);
+              rg.addColorStop(
+                0,
+                `hsla(${hue + 10}, 100%, 78%, ${(rayStrength * 0.24).toFixed(3)})`,
+              );
+              rg.addColorStop(
+                0.45,
+                `hsla(${hue + 2}, 100%, 56%, ${(rayStrength * 0.11).toFixed(3)})`,
+              );
+              rg.addColorStop(1, `hsla(${hue}, 100%, 40%, 0)`);
+              c.fillStyle = rg;
+              c.beginPath();
+              c.moveTo(0, 0);
+              c.arc(0, 0, rLen, ang - spread, ang + spread);
+              c.closePath();
+              c.fill();
+            }
+            c.restore();
+          }
+
+          const coronaR = baseR * (3.1 + sunP * 1.4 + fogP * 0.9);
+          const corona = c.createRadialGradient(
+            sunX,
+            sunY,
+            baseR * 0.3,
+            sunX,
+            sunY,
+            coronaR,
+          );
+          corona.addColorStop(
+            0,
+            `hsla(${hue + 14}, 100%, 88%, ${(0.55 + sunP * 0.38 - rainP * 0.2).toFixed(3)})`,
+          );
+          corona.addColorStop(
+            0.28,
+            `hsla(${hue + 4}, 100%, 58%, ${(0.34 + sunP * 0.3).toFixed(3)})`,
+          );
+          corona.addColorStop(
+            0.65,
+            `hsla(${hue - 4}, 95%, 40%, ${(0.12 + fogP * 0.12).toFixed(3)})`,
+          );
+          corona.addColorStop(1, `hsla(${hue - 8}, 90%, 20%, 0)`);
+          c.save();
+          c.globalCompositeOperation = "screen";
+          c.fillStyle = corona;
+          c.fillRect(0, 0, w, horizonY + 2);
           c.restore();
+
+          const discAlpha = Math.max(
+            0.18,
+            0.72 + sunP * 0.28 - rainP * 0.38 - fogP * 0.35,
+          );
+          const discGrad = c.createRadialGradient(
+            sunX,
+            sunY,
+            0,
+            sunX,
+            sunY,
+            baseR * (1 + fogP * 0.38),
+          );
+          discGrad.addColorStop(
+            0,
+            `hsla(${hue + 16}, 100%, 94%, ${discAlpha.toFixed(3)})`,
+          );
+          discGrad.addColorStop(
+            0.76 - fogP * 0.35,
+            `hsla(${hue + 8}, 100%, 72%, ${(discAlpha * 0.92).toFixed(3)})`,
+          );
+          discGrad.addColorStop(
+            0.95,
+            `hsla(${hue + 2}, 100%, 56%, ${(discAlpha * 0.25).toFixed(3)})`,
+          );
+          discGrad.addColorStop(1, `hsla(${hue}, 100%, 48%, 0)`);
+          c.fillStyle = discGrad;
+          c.beginPath();
+          c.arc(sunX, sunY, baseR * (1 + fogP * 0.38), 0, Math.PI * 2);
+          c.fill();
+
+          // B2. SUN: Silhouetted Bird Flocks Crossing the Solar Disc
+          drawSunBirdFlock(c, w, h, sunY, t, dt, d.smooth.sun);
+
+          // C. FAR FOG (0..7)
+          drawFogBanks(c, w, h, t, dt, fogP * 0.65, 0, 7);
         }
-
-        const coronaR = baseR * (3.1 + sunP * 1.4 + fogP * 0.9);
-        const corona = c.createRadialGradient(
-          sunX,
-          sunY,
-          baseR * 0.3,
-          sunX,
-          sunY,
-          coronaR,
-        );
-        corona.addColorStop(
-          0,
-          `hsla(${hue + 14}, 100%, 88%, ${(0.55 + sunP * 0.38 - rainP * 0.2).toFixed(3)})`,
-        );
-        corona.addColorStop(
-          0.28,
-          `hsla(${hue + 4}, 100%, 58%, ${(0.34 + sunP * 0.3).toFixed(3)})`,
-        );
-        corona.addColorStop(
-          0.65,
-          `hsla(${hue - 4}, 95%, 40%, ${(0.12 + fogP * 0.12).toFixed(3)})`,
-        );
-        corona.addColorStop(1, `hsla(${hue - 8}, 90%, 20%, 0)`);
-        c.save();
-        c.globalCompositeOperation = "screen";
-        c.fillStyle = corona;
-        c.fillRect(0, 0, w, horizonY + 2);
-        c.restore();
-
-        const discAlpha = Math.max(
-          0.18,
-          0.72 + sunP * 0.28 - rainP * 0.38 - fogP * 0.35,
-        );
-        const discGrad = c.createRadialGradient(
-          sunX,
-          sunY,
-          0,
-          sunX,
-          sunY,
-          baseR * (1 + fogP * 0.38),
-        );
-        discGrad.addColorStop(
-          0,
-          `hsla(${hue + 16}, 100%, 94%, ${discAlpha.toFixed(3)})`,
-        );
-        discGrad.addColorStop(
-          0.76 - fogP * 0.35,
-          `hsla(${hue + 8}, 100%, 72%, ${(discAlpha * 0.92).toFixed(3)})`,
-        );
-        discGrad.addColorStop(
-          0.95,
-          `hsla(${hue + 2}, 100%, 56%, ${(discAlpha * 0.25).toFixed(3)})`,
-        );
-        discGrad.addColorStop(1, `hsla(${hue}, 100%, 48%, 0)`);
-        c.fillStyle = discGrad;
-        c.beginPath();
-        c.arc(sunX, sunY, baseR * (1 + fogP * 0.38), 0, Math.PI * 2);
-        c.fill();
-
-        // B2. SUN: Silhouetted Bird Flocks Crossing the Solar Disc
-        drawSunBirdFlock(c, w, h, sunY, t, dt, d.smooth.sun);
-
-        // C. FAR FOG (0..7)
-        drawFogBanks(c, w, h, t, dt, fogP * 0.65, 0, 7);
 
         // D. LONDON SKYLINE (offscreen skylineCanvas)
         drawLondonSkyline(skyCtx, w, h, horizonY, t, fogP, sunP, flash);
@@ -2136,59 +2271,63 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
         c.drawImage(skylineCanvas, 0, 0, w, h);
         c.restore();
 
-        // E. THAMES RIVER + 36-STRIP SKYLINE REFLECTION + 58-LAYER SUN SHIMMER + LIVING RIVER OBJECTS + RIPPLES
-        const riverGrad = c.createLinearGradient(0, horizonY, 0, h);
-        riverGrad.addColorStop(
-          0,
-          `hsl(${hue - 4}, 88%, ${Math.round(9 + sunP * 14 + fogP * 10 + flash * 16)}%)`,
-        );
-        riverGrad.addColorStop(
-          0.45,
-          `hsl(${hue - 8}, 82%, ${Math.round(5 + sunP * 7 + fogP * 5 + flash * 8)}%)`,
-        );
-        riverGrad.addColorStop(1, "#040200");
-        c.fillStyle = riverGrad;
-        c.fillRect(0, horizonY, w, h - horizonY);
+        // E. THAMES RIVER + 36-STRIP SKYLINE REFLECTION + LIVING RIVER OBJECTS + RIPPLES
+        const riverH = h - horizonY;
+        if (!usingShaderSky) {
+          const riverGrad = c.createLinearGradient(0, horizonY, 0, h);
+          riverGrad.addColorStop(
+            0,
+            `hsl(${hue - 4}, 88%, ${Math.round(9 + sunP * 14 + fogP * 10 + flash * 16)}%)`,
+          );
+          riverGrad.addColorStop(
+            0.45,
+            `hsl(${hue - 8}, 82%, ${Math.round(5 + sunP * 7 + fogP * 5 + flash * 8)}%)`,
+          );
+          riverGrad.addColorStop(1, "#040200");
+          c.fillStyle = riverGrad;
+          c.fillRect(0, horizonY, w, h - horizonY);
+        }
 
         drawSkylineReflection(c, w, h, horizonY, t, fogP, rainP);
 
-        const riverH = h - horizonY;
-        const refSpread =
-          (0.09 + sunP * 0.28 + d.sunPulse * 0.05) *
-          w *
-          TUNING.visual.riverShimmer;
-        const refVis = Math.max(
-          0.14,
-          0.36 + sunP * 0.64 - rainP * 0.22 - fogP * 0.25,
-        );
-        c.save();
-        c.globalCompositeOperation = "screen";
-        for (let i = 0; i < 58; i++) {
-          const frac = i / 58;
-          const y = horizonY + 3 + Math.pow(frac, 1.35) * (riverH - 8);
-          const wave =
-            Math.sin(frac * 26 - t * 2.4) * (4 + frac * 18) +
-            Math.cos(frac * 13 + t * 1.7) * (3 + frac * 10);
-          const barW =
-            refSpread *
-            (0.28 + frac * 0.95) *
-            (0.78 + 0.22 * Math.sin(i * 1.9 + t * 3.1));
-          const g = c.createLinearGradient(
-            sunX + wave - barW / 2,
-            y,
-            sunX + wave + barW / 2,
-            y,
+        if (!usingShaderSky) {
+          const refSpread =
+            (0.09 + sunP * 0.28 + d.sunPulse * 0.05) *
+            w *
+            TUNING.visual.riverShimmer;
+          const refVis = Math.max(
+            0.14,
+            0.36 + sunP * 0.64 - rainP * 0.22 - fogP * 0.25,
           );
-          g.addColorStop(0, `hsla(${hue}, 100%, 55%, 0)`);
-          g.addColorStop(
-            0.5,
-            `hsla(${hue + 10}, 100%, ${Math.round(62 + sunP * 24)}%, ${((1 - frac * 0.82) * refVis * 0.42).toFixed(3)})`,
-          );
-          g.addColorStop(1, `hsla(${hue}, 100%, 55%, 0)`);
-          c.fillStyle = g;
-          c.fillRect(sunX + wave - barW / 2, y, barW, 1.6 + frac * 3.8);
+          c.save();
+          c.globalCompositeOperation = "screen";
+          for (let i = 0; i < 58; i++) {
+            const frac = i / 58;
+            const y = horizonY + 3 + Math.pow(frac, 1.35) * (riverH - 8);
+            const wave =
+              Math.sin(frac * 26 - t * 2.4) * (4 + frac * 18) +
+              Math.cos(frac * 13 + t * 1.7) * (3 + frac * 10);
+            const barW =
+              refSpread *
+              (0.28 + frac * 0.95) *
+              (0.78 + 0.22 * Math.sin(i * 1.9 + t * 3.1));
+            const g = c.createLinearGradient(
+              sunX + wave - barW / 2,
+              y,
+              sunX + wave + barW / 2,
+              y,
+            );
+            g.addColorStop(0, `hsla(${hue}, 100%, 55%, 0)`);
+            g.addColorStop(
+              0.5,
+              `hsla(${hue + 10}, 100%, ${Math.round(62 + sunP * 24)}%, ${((1 - frac * 0.82) * refVis * 0.42).toFixed(3)})`,
+            );
+            g.addColorStop(1, `hsla(${hue}, 100%, 55%, 0)`);
+            c.fillStyle = g;
+            c.fillRect(sunX + wave - barW / 2, y, barW, 1.6 + frac * 3.8);
+          }
+          c.restore();
         }
-        c.restore();
 
         // E2. LIVING RIVER SILHOUETTES
         drawFogSearchlightBoat(c, w, h, horizonY, t, dt, d.smooth.fog);
@@ -2215,9 +2354,11 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
         drawEmbankmentLamps(c, w, horizonY, fogP, sunP, t);
 
         // G. NEAR FOG (7..14) + 160x160 FILM GRAIN + FLOATING BIG BEN CLOCK FACE
-        drawFogBanks(c, w, h, t, dt, fogP, 7, fogBanks.length);
+        if (!usingShaderSky) {
+          drawFogBanks(c, w, h, t, dt, fogP, 7, fogBanks.length);
+        }
         drawBigBenClockOverlay(c, w, horizonY, fogP);
-        if (fogP > 0.02) {
+        if (!usingShaderSky && fogP > 0.02) {
           c.save();
           c.globalAlpha =
             fogP * TUNING.visual.fogGrainOpacity * TUNING.visual.fogDensity;
@@ -2319,6 +2460,9 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
             c.fillRect(0, horizonY - h * 0.25, w, h * 0.45);
           }
 
+          // 0 & 1. When GLSL shaderSky is active, phenomena & landmark swells are rendered
+          // organically in the GPU fragment shader (zero Canvas 2D geometric shapes!).
+          if (!usingShaderSky) {
           // 0. RARE LONDON LANDMARK SOLO PULSES (Big Ben Chime / Thames Foghorn)
           for (let i = d.landmarkPulses.length - 1; i >= 0; i--) {
             const lp = d.landmarkPulses[i];
@@ -2660,6 +2804,7 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
               c.restore();
             }
           }
+          } // end !usingShaderSky fallback phenomena
 
           // 2. GENTLE LINGERING AFTERGLOW EMBERS (collective room memory)
           for (let i = d.afterglowEmbers.length - 1; i >= 0; i--) {
@@ -2887,6 +3032,7 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
       return () => {
         cancelAnimationFrame(rafId);
         window.removeEventListener("resize", resize);
+        glslAtmosphere?.dispose();
       };
     }, [tuningRef]);
 
