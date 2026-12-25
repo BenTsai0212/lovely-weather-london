@@ -229,10 +229,12 @@ export function PocketInstrument({
       ctx.globalCompositeOperation = "screen";
 
       if (f === "rain") {
-        // VOICE 1: 9-STRING D-PENTATONIC RAIN HARP
+        // VOICE 1: 9-STRING D-PENTATONIC RAIN HARP (clear warm-silver strings + top pitch anchor bar)
         const count = st.strings.length;
         const padX = width * 0.095;
         const stepX = (width - padX * 2) / (count - 1);
+        const topY = 82;
+        const botY = height - 26;
         for (let i = 0; i < count; i++) {
           const str = st.strings[i];
           str.amp = Math.max(0, str.amp - dt * 1.85);
@@ -240,39 +242,40 @@ export function PocketInstrument({
           const bx = padX + i * stepX;
           const vib = Math.sin(str.phase) * str.amp * 15;
 
-          const baseAlpha = 0.22 + str.amp * 0.74;
-          const grad = ctx.createLinearGradient(bx, 28, bx, height - 34);
-          grad.addColorStop(0, "rgba(255, 232, 188, 0)");
+          const baseAlpha = 0.34 + str.amp * 0.64;
+          const grad = ctx.createLinearGradient(bx, topY, bx, botY);
+          grad.addColorStop(0, "rgba(255, 224, 168, 0.08)");
           grad.addColorStop(
-            0.18,
-            `rgba(220, 232, 245, ${(baseAlpha * 0.75).toFixed(3)})`,
+            0.16,
+            `rgba(232, 238, 245, ${(baseAlpha * 0.78).toFixed(3)})`,
           );
           grad.addColorStop(
             0.5,
-            `rgba(255, 242, 215, ${Math.min(0.98, baseAlpha).toFixed(3)})`,
+            `rgba(255, 240, 208, ${Math.min(0.98, baseAlpha).toFixed(3)})`,
           );
           grad.addColorStop(
-            0.82,
-            `rgba(220, 232, 245, ${(baseAlpha * 0.75).toFixed(3)})`,
+            0.84,
+            `rgba(232, 238, 245, ${(baseAlpha * 0.72).toFixed(3)})`,
           );
-          grad.addColorStop(1, "rgba(255, 232, 188, 0)");
+          grad.addColorStop(1, "rgba(255, 224, 168, 0.04)");
 
           ctx.strokeStyle = grad;
-          ctx.lineWidth = 1.15 + str.amp * 2.1;
+          ctx.lineWidth = 1.25 + str.amp * 2.1;
           ctx.beginPath();
-          ctx.moveTo(bx, 30);
-          ctx.quadraticCurveTo(bx + vib, height * 0.5, bx, height - 36);
+          ctx.moveTo(bx, topY);
+          ctx.quadraticCurveTo(bx + vib, (topY + botY) * 0.5, bx, botY);
           ctx.stroke();
 
-          // Tiny pitch dot at bottom of each string
-          ctx.fillStyle = `rgba(255, 232, 185, ${(0.18 + str.amp * 0.75).toFixed(3)})`;
-          ctx.font = '500 9px ui-monospace, "SF Mono", Menlo, monospace';
+          // Crisp pitch label above each string (never obscured by bottom banners!)
+          ctx.fillStyle = `rgba(255, 230, 178, ${(0.34 + str.amp * 0.64).toFixed(3)})`;
+          ctx.font = '500 9.5px ui-monospace, "SF Mono", Menlo, monospace';
           ctx.textAlign = "center";
-          ctx.fillText(RAIN_NOTE_LABELS[i], bx, height - 20);
+          ctx.fillText(RAIN_NOTE_LABELS[i], bx, topY - 10);
 
           // Gliding raindrop bead along plucked string
           if (str.amp > 0.08) {
-            const by = 40 + ((now * 0.24 + i * 71) % Math.max(60, height - 92));
+            const by =
+              topY + 12 + ((now * 0.24 + i * 71) % Math.max(60, botY - topY - 24));
             ctx.fillStyle = `rgba(255, 248, 230, ${(str.amp * 0.92).toFixed(3)})`;
             ctx.beginPath();
             ctx.arc(bx + vib * 0.5, by, 2.4 + str.amp * 2.2, 0, Math.PI * 2);
@@ -381,59 +384,34 @@ export function PocketInstrument({
         ctx.fill();
       }
 
-      // Incoming Spatial Pass Arrival Halo ("someone's weather drifted into your palm!")
-      if (incoming && !phen) {
-        const ageSec = (Date.now() - incoming.at) / 1000;
-        if (ageSec < 3.4) {
-          const pulse = 0.45 + 0.55 * Math.sin(ageSec * 6.5);
-          const fade = Math.max(0, 1 - ageSec / 3.4);
-          ctx.strokeStyle = `rgba(255, 232, 178, ${(pulse * fade * 0.65).toFixed(3)})`;
-          ctx.lineWidth = 4;
-          ctx.strokeRect(4, 4, width - 8, height - 8);
-        }
-      }
-
-      // Co-created Phenomenon bezel resonance shimmer inside instrument canvas
-      if (phen) {
-        const ageSec = (Date.now() - phen.at) / 1000;
-        if (ageSec < 4.5) {
-          const glow = Math.max(0, Math.sin(Math.min(1, ageSec / 4.5) * Math.PI));
-          const borderGrad = ctx.createLinearGradient(0, 0, width, height);
-          if (phen.kind === "sunshower_prism") {
-            borderGrad.addColorStop(
-              0,
-              `rgba(255, 192, 132, ${(glow * 0.72).toFixed(3)})`,
-            );
-            borderGrad.addColorStop(
-              0.5,
-              `rgba(255, 232, 184, ${(glow * 0.78).toFixed(3)})`,
-            );
-            borderGrad.addColorStop(
-              1,
-              `rgba(164, 214, 222, ${(glow * 0.72).toFixed(3)})`,
-            );
-          } else if (phen.kind === "thames_mist_duet") {
-            borderGrad.addColorStop(
-              0,
-              `rgba(224, 232, 242, ${(glow * 0.72).toFixed(3)})`,
-            );
-            borderGrad.addColorStop(
-              1,
-              `rgba(255, 226, 174, ${(glow * 0.62).toFixed(3)})`,
-            );
-          } else {
-            borderGrad.addColorStop(
-              0,
-              `rgba(255, 206, 102, ${(glow * 0.8).toFixed(3)})`,
-            );
-            borderGrad.addColorStop(
-              1,
-              `rgba(255, 236, 178, ${(glow * 0.65).toFixed(3)})`,
-            );
-          }
-          ctx.strokeStyle = borderGrad;
-          ctx.lineWidth = 6;
-          ctx.strokeRect(3, 3, width - 6, height - 6);
+      // Soft internal ambient vignette glow when resonating or receiving a drifted pass
+      // (Replaces sharp 90-degree strokeRect so outer rounded-3xl CSS glow handles the bezel!)
+      if (phen || incoming) {
+        const refAt = phen ? phen.at : incoming!.at;
+        const maxSec = phen ? 4.5 : 3.4;
+        const ageSec = (Date.now() - refAt) / 1000;
+        if (ageSec < maxSec) {
+          const glow = Math.max(
+            0,
+            Math.sin(Math.min(1, ageSec / maxSec) * Math.PI),
+          );
+          const rg = ctx.createRadialGradient(
+            width * 0.5,
+            height * 0.5,
+            Math.min(width, height) * 0.25,
+            width * 0.5,
+            height * 0.5,
+            Math.max(width, height) * 0.62,
+          );
+          rg.addColorStop(0, "rgba(255, 210, 122, 0)");
+          rg.addColorStop(
+            1,
+            phen?.kind === "sunshower_prism"
+              ? `rgba(176, 214, 224, ${(glow * 0.22).toFixed(3)})`
+              : `rgba(255, 206, 112, ${(glow * 0.22).toFixed(3)})`,
+          );
+          ctx.fillStyle = rg;
+          ctx.fillRect(0, 0, width, height);
         }
       }
 
@@ -584,10 +562,17 @@ export function PocketInstrument({
   const voice = VOICE_INSTRUMENTS[faction];
   const landmarkMeta = heldLandmark ? LANDMARK_INSTRUMENTS[heldLandmark] : null;
   const skyHint = formatSkyPositionHint(selfAnchorX);
-  const needsMotionPrompt =
-    (inputMode === "auto" || inputMode === "tilt") && motionStatus === "idle";
-  const needsMicPrompt =
-    (inputMode === "auto" || inputMode === "breath") && micStatus === "idle";
+  // Keep Open Play spacious: only show sensor activation pill when user picks Tilt or Breath
+  const needsMotionPrompt = inputMode === "tilt" && motionStatus === "idle";
+  const needsMicPrompt = inputMode === "breath" && micStatus === "idle";
+
+  const cavityBorderClass = activePhenomenon
+    ? activePhenomenon.kind === "sunshower_prism"
+      ? "border-[#ffd88a]/70 shadow-[inset_0_0_48px_rgba(0,0,0,0.85),0_0_28px_rgba(176,214,224,0.28)]"
+      : "border-[#ffd88a]/75 shadow-[inset_0_0_48px_rgba(0,0,0,0.85),0_0_30px_rgba(255,204,102,0.32)]"
+    : incomingPass
+      ? "border-[#ffe2a8]/60 shadow-[inset_0_0_48px_rgba(0,0,0,0.85),0_0_24px_rgba(255,216,138,0.24)]"
+      : "border-[#ffcf70]/20 shadow-[inset_0_0_48px_rgba(0,0,0,0.85)]";
 
   return (
     <main
@@ -624,7 +609,7 @@ export function PocketInstrument({
               triggerIosTapticFallback();
               onCallPing();
             }}
-            className="flex items-center gap-2.5 rounded-full border border-[#ffcf70]/32 bg-[#1a140a]/85 px-3 py-1.5 text-left transition active:scale-95"
+            className="flex items-center gap-2.5 rounded-full border border-[#ffcf70]/30 bg-[#1a140a]/85 px-3 py-1.5 text-left transition active:scale-95"
             aria-label="Flash my light in the big sky"
           >
             <span
@@ -642,7 +627,7 @@ export function PocketInstrument({
           </button>
 
           <div className="flex items-center gap-1.5">
-            <span className="hidden items-center gap-1.5 rounded-full border border-[#f5e6c8]/12 bg-black/40 px-2.5 py-1 font-mono text-[10px] tracking-[0.1em] text-[#f5e6c8]/65 sm:inline-flex">
+            <span className="hidden items-center gap-1.5 rounded-full border border-[#f5e6c8]/15 bg-black/40 px-2.5 py-1 font-mono text-[10px] tracking-[0.1em] text-[#f5e6c8]/65 sm:inline-flex">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   realtimeConnected ? "bg-[#ffd27a]" : "bg-[#f5e6c8]/30"
@@ -658,8 +643,8 @@ export function PocketInstrument({
               }}
               className={`rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] transition ${
                 soundEnabled
-                  ? "border-[#ffcf70]/60 bg-[#ffcf70]/18 text-[#fff0ca]"
-                  : "border-[#f5e6c8]/25 bg-black/45 text-[#f5e6c8]/80"
+                  ? "border-[#ffcf70]/60 bg-[#ffcf70]/20 text-[#fff0ca]"
+                  : "border-[#ffcf70]/25 bg-black/45 text-[#f5e6c8]/80"
               }`}
             >
               {soundEnabled ? "Orchestra On" : "Unmute"}
@@ -714,8 +699,8 @@ export function PocketInstrument({
             onClick={handleTriggerLandmark}
             className={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-left transition active:scale-[0.98] ${
               landmarkPulse
-                ? "border-[#fff2cc] bg-[#ffd27a]/30 shadow-[0_0_24px_rgba(255,210,122,0.45)]"
-                : "border-[#ffd27a]/60 bg-[#ffcf70]/14 shadow-[0_0_18px_rgba(255,204,102,0.16)]"
+                ? "border-[#fff2cc]/90 bg-[#ffd27a]/30 shadow-[0_0_24px_rgba(255,210,122,0.45)]"
+                : "border-[#ffd27a]/60 bg-[#ffcf70]/15 shadow-[0_0_18px_rgba(255,204,102,0.16)]"
             }`}
           >
             <div className="min-w-0">
@@ -731,14 +716,16 @@ export function PocketInstrument({
             </span>
           </button>
         ) : spotlightNotice ? (
-          <div className="rounded-xl border border-[#f5e6c8]/12 bg-black/35 px-3 py-1.5 text-center font-mono text-[10px] tracking-[0.06em] text-[#f4ead5]/65">
+          <div className="rounded-xl border border-[#ffcf70]/15 bg-[#120d06]/70 px-3 py-1.5 text-center font-mono text-[10px] tracking-[0.06em] text-[#f4ead5]/70">
             {spotlightNotice}
           </div>
         ) : null}
       </header>
 
-      {/* CENTER ~58%: TACTILE INSTRUMENT PLAYING SURFACE */}
-      <section className="relative my-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[#ffcf70]/22 bg-[#0c0905]/90 shadow-[inset_0_0_48px_rgba(0,0,0,0.85)]">
+      {/* CENTER ~62%: TACTILE INSTRUMENT PLAYING SURFACE */}
+      <section
+        className={`relative my-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border bg-[#0c0905]/90 transition-all duration-500 ${cavityBorderClass}`}
+      >
         <canvas
           ref={canvasRef}
           onPointerDown={handleSurfacePointerDown}
@@ -752,7 +739,7 @@ export function PocketInstrument({
         {/* Subtle instrument nameplate inside top of cavity */}
         <div className="pointer-events-none absolute inset-x-4 top-3 flex items-center justify-between">
           <div>
-            <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#ffcf70]/75">
+            <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#ffcf70]/80">
               {voice.instrumentName}
             </div>
             <div className="mt-0.5 text-[11px] text-[#f4ead5]/55">
@@ -776,7 +763,7 @@ export function PocketInstrument({
 
         {/* Co-Created Phenomenon Banner OR Incoming Spatial Pass ("Catch!") Cue */}
         {activePhenomenon ? (
-          <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded-2xl border border-[#ffd88a]/45 bg-[#120d06]/92 px-3.5 py-2.5 text-center shadow-[0_8px_28px_rgba(0,0,0,0.75)] backdrop-blur-md">
+          <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded-2xl border border-[#ffd88a]/45 bg-[#120d06]/90 px-3.5 py-2.5 text-center shadow-[0_8px_28px_rgba(0,0,0,0.75)] backdrop-blur-md">
             <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#ffd682]">
               {activePhenomenon.wasCaughtPass ? "Caught · " : ""}
               {activePhenomenon.title} · {activePhenomenon.recipe}
@@ -786,7 +773,7 @@ export function PocketInstrument({
             </p>
           </div>
         ) : incomingPass ? (
-          <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded-2xl border border-[#ffe2a8]/45 bg-[#171108]/88 px-3.5 py-2 text-center shadow-xl backdrop-blur-md">
+          <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded-2xl border border-[#ffe2a8]/45 bg-[#171108]/90 px-3.5 py-2 text-center shadow-xl backdrop-blur-md">
             <div className="font-mono text-[9.5px] uppercase tracking-[0.18em] text-[#ffe2a8]">
               Drifted From Across The Room
             </div>
@@ -795,15 +782,15 @@ export function PocketInstrument({
             </p>
           </div>
         ) : (
-          <div className="pointer-events-none absolute inset-x-4 bottom-2.5 text-center font-mono text-[9.5px] tracking-[0.06em] text-[#f4ead5]/42">
+          <div className="pointer-events-none absolute inset-x-4 bottom-2.5 text-center font-mono text-[9.5px] tracking-[0.06em] text-[#f4ead5]/45">
             {voice.mixHint}
           </div>
         )}
       </section>
 
-      {/* OPTIONAL SENSOR PERMISSION STRIP (when tilt / breath sensor is idle) */}
+      {/* OPTIONAL SENSOR PERMISSION STRIP (compact, only when Tilt or Breath is selected) */}
       {(needsMotionPrompt || needsMicPrompt) && (
-        <div className="mb-2 flex flex-wrap items-center justify-center gap-2">
+        <div className="mb-2 flex items-center justify-center gap-2">
           {needsMotionPrompt && (
             <button
               type="button"
@@ -841,8 +828,8 @@ export function PocketInstrument({
                 }}
                 className={`rounded-2xl border px-2 py-2.5 text-center transition ${
                   active
-                    ? "border-[#ffd27a]/75 bg-[#ffcf70]/16 text-[#fff4dc] shadow-[0_0_20px_rgba(255,204,102,0.16)]"
-                    : "border-[#f5e6c8]/14 bg-[#120e08]/80 text-[#f5e6c8]/65"
+                    ? "border-[#ffd27a]/70 bg-[#ffcf70]/15 text-[#fff4dc] shadow-[0_0_20px_rgba(255,204,102,0.16)]"
+                    : "border-[#f5e6c8]/15 bg-[#120e08]/80 text-[#f5e6c8]/65"
                 }`}
               >
                 <div className="font-mono text-[10px] uppercase tracking-[0.14em]">
@@ -867,7 +854,7 @@ export function PocketInstrument({
                 className={`rounded-xl border px-1.5 py-2 font-mono text-[10px] uppercase tracking-[0.1em] transition ${
                   active
                     ? "border-[#ffd27a]/65 bg-[#ffd27a]/15 text-[#ffe6b0]"
-                    : "border-[#f5e6c8]/12 bg-black/45 text-[#f5e6c8]/55"
+                    : "border-[#f5e6c8]/15 bg-black/45 text-[#f5e6c8]/55"
                 }`}
               >
                 {opt.label}

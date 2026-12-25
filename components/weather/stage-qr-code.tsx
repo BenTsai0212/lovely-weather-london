@@ -9,12 +9,15 @@ interface StageQrCodeProps {
   visible: boolean;
   /** Visible on desktop/projector screens (md+) by default */
   desktopDefault?: boolean;
+  /** Optional custom caption beneath the QR code */
+  caption?: string;
 }
 
 export function StageQrCode({
   url,
   visible,
   desktopDefault = false,
+  caption = "Scan · Pick weather · Tap sky",
 }: StageQrCodeProps) {
   const { modulesCount, pathD } = useMemo(() => {
     const qr = QRCode.create(url, { errorCorrectionLevel: "L" });
@@ -70,7 +73,7 @@ export function StageQrCode({
         </svg>
       </div>
       <div className="mono-bulletin text-[10px] uppercase tracking-[0.2em] text-[#ffe4ab]/90 amber-subtle text-right">
-        Scan · Pick weather · Tap sky
+        {caption}
       </div>
     </div>
   );

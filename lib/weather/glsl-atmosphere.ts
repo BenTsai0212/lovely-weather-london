@@ -147,39 +147,47 @@ const FRAG_SRC = `
 
     vec3 sodiumCore = vec3(1.0, 0.88, 0.64);
     vec3 sodiumGlow = vec3(1.0, 0.68, 0.26);
-    float sunStrength = (0.42 + sunP * 0.68 + u_sunPulse * 0.22) * cloudVeil;
-    col += sodiumGlow * sunCorona * sunStrength * 0.62;
-    col += sodiumCore * sunDisc * (0.48 + sunP * 0.42) * cloudVeil;
+    // Gently soften central sun glare during co-created wonders so optical phenomena shine cleanly
+    float wonderDim = mix(1.0, 0.68, clamp(prismP * 0.85 + raysP * 0.45 + mistDuetP * 0.8, 0.0, 0.85));
+    float sunStrength = (0.42 + sunP * 0.68 + u_sunPulse * 0.22) * cloudVeil * wonderDim;
+    col += sodiumGlow * sunCorona * sunStrength * 0.56;
+    col += sodiumCore * sunDisc * (0.44 + sunP * 0.38) * cloudVeil * wonderDim;
 
-    // 4A. SUNSHOWER PRISM (Rain + Sun): Optical chromatic dispersion & lens halation through wet FBM mist
+    // 4A. SUNSHOWER PRISM (Rain + Sun): Luminous painterly chromatic dispersion & lens halation through wet FBM mist
     if (prismP > 0.005) {
-      vec2 focusCenter = vec2(mix(0.5, u_focus.x, 0.42), horizon - 0.12);
-      vec2 pOff = vec2(0.026, 0.010) * (0.85 + prismP * 0.45);
+      vec2 focusCenter = vec2(mix(0.5, u_focus.x, 0.35), horizon - 0.14);
+      vec2 pOff = vec2(0.032, 0.012) * (0.9 + prismP * 0.5);
       float mR = fbm(cloudP + pOff);
       float mG = fbm(cloudP);
-      float mB = fbm(cloudP - pOff * 1.25);
+      float mB = fbm(cloudP - pOff * 1.3);
 
-      float arcR = length((sampleUv - focusCenter) * vec2(aspect * 0.72, 1.05));
-      float haloBand = exp(-pow((arcR - 0.58) * 5.8, 2.0)) * smoothstep(horizon - 0.02, horizon + 0.14, sampleUv.y);
-      float innerCaustic = exp(-pow((arcR - 0.54) * 14.0, 2.0)) * smoothstep(horizon, horizon + 0.16, sampleUv.y);
+      float arcR = length((sampleUv - focusCenter) * vec2(aspect * 0.66, 1.02));
+      float haloBand = exp(-pow((arcR - 0.62) * 4.4, 2.0)) * smoothstep(horizon - 0.02, horizon + 0.12, sampleUv.y);
+      float innerCaustic = exp(-pow((arcR - 0.57) * 11.0, 2.0)) * smoothstep(horizon, horizon + 0.14, sampleUv.y);
 
+      // Subtle atmospheric twilight-rose & mist-teal tint across the cloud deck
       vec3 dispersed = vec3(
-        smoothstep(0.30, 0.78, mR) * 1.08,
-        smoothstep(0.28, 0.76, mG) * 0.88,
-        smoothstep(0.26, 0.74, mB) * 0.82
+        smoothstep(0.24, 0.76, mR) * 1.15,
+        smoothstep(0.26, 0.76, mG) * 0.90,
+        smoothstep(0.22, 0.74, mB) * 0.98
       );
-      float horizShift = clamp((sampleUv.x - 0.18) * 1.45, 0.0, 1.0);
-      vec3 spectrum = mix(vec3(0.96, 0.68, 0.42), vec3(0.54, 0.74, 0.80), horizShift);
-      vec3 prismCol = mix(dispersed, spectrum, 0.56);
+      float arcPhase = clamp((arcR - 0.46) / 0.34, 0.0, 1.0);
+      vec3 warmEdge = vec3(1.0, 0.64, 0.44);
+      vec3 goldMid = vec3(0.98, 0.88, 0.62);
+      vec3 coolEdge = vec3(0.46, 0.78, 0.88);
+      vec3 spectrum = arcPhase < 0.5
+        ? mix(coolEdge, goldMid, arcPhase * 2.0)
+        : mix(goldMid, warmEdge, (arcPhase - 0.5) * 2.0);
+      vec3 prismCol = mix(dispersed, spectrum, 0.68);
 
-      col += prismCol * haloBand * (0.45 + cloudDensity * 0.95) * prismP * 0.64;
-      col += vec3(1.0, 0.88, 0.68) * innerCaustic * prismP * 0.24;
-      col += vec3(1.0, 0.80, 0.50) * exp(-distSun * 2.0) * prismP * 0.20;
+      col += prismCol * haloBand * (0.55 + cloudDensity * 0.95) * prismP * 0.92;
+      col += vec3(1.0, 0.90, 0.74) * innerCaustic * prismP * 0.36;
+      col += mix(vec3(0.92, 0.64, 0.48), vec3(0.48, 0.72, 0.84), sampleUv.x) * cloudDensity * prismP * 0.16;
     }
 
-    // 4B. GOLDEN MIST RAYS (Sun + Fog): 14-step volumetric scattering through real moving FBM cloud gaps!
+    // 4B. GOLDEN MIST RAYS (Sun + Fog): Dramatic 14-step volumetric scattering through moving FBM cloud gaps
     if (raysP > 0.005) {
-      vec2 rayOrigin = vec2(mix(0.5, u_focus.x, 0.45), max(horizon + 0.26, u_focus.y));
+      vec2 rayOrigin = vec2(mix(0.5, u_focus.x, 0.4), max(horizon + 0.32, u_focus.y + 0.12));
       vec2 dOrigin = (sampleUv - rayOrigin) * vec2(aspect, 1.0);
       float distOrigin = length(dOrigin);
       float scatter = 0.0;
@@ -189,25 +197,27 @@ const FRAG_SRC = `
 
       for (int i = 0; i < 14; i++) {
         rayPos += stepVec;
-        float occ = fbm(vec2(rayPos.x * aspect * 2.15 + u_time * 0.03, rayPos.y * 2.75));
-        float gap = smoothstep(0.48, 0.23, occ);
-        scatter += gap * decay * 0.09;
-        decay *= 0.91;
+        float occ = fbm(vec2(rayPos.x * aspect * 2.35 + u_time * 0.028, rayPos.y * 2.65));
+        float gap = smoothstep(0.52, 0.24, occ);
+        scatter += gap * decay * 0.105;
+        decay *= 0.915;
       }
 
-      float cone = smoothstep(1.25, 0.04, distOrigin) * smoothstep(horizon - 0.08, horizon + 0.42, sampleUv.y);
-      vec3 rayColor = mix(vec3(1.0, 0.74, 0.34), vec3(1.0, 0.90, 0.66), clamp(scatter, 0.0, 1.0));
-      col += rayColor * scatter * cone * raysP * 1.45;
+      float cone = smoothstep(1.35, 0.04, distOrigin) * smoothstep(horizon - 0.10, horizon + 0.38, sampleUv.y);
+      vec3 rayColor = mix(vec3(1.0, 0.72, 0.30), vec3(1.0, 0.92, 0.68), clamp(scatter, 0.0, 1.0));
+      col *= mix(1.0, 0.84, raysP * skyGrad); // gently deepen upper sky so volumetric beams pop!
+      col += rayColor * scatter * cone * raysP * 1.95;
     }
 
     // 4C. SILVER MIST DUET (Rain + Fog): Domain-warped monochrome silver-gelatin flowing mist strata
     if (mistDuetP > 0.005) {
-      vec2 flowP = vec2(sampleUv.x * aspect * 1.5 - u_time * 0.052, sampleUv.y * 4.4);
-      float warp = fbm(flowP * 0.75 + vec2(0.0, u_time * 0.02));
-      float strata = fbm(flowP + vec2(warp * 1.15, warp * 0.35));
-      float silverBand = smoothstep(0.30, 0.78, strata);
-      vec3 silver = vec3(0.88, 0.87, 0.84);
-      col += silver * silverBand * mistDuetP * 0.36 * (1.0 - skyGrad * 0.32);
+      vec2 flowP = vec2(sampleUv.x * aspect * 1.45 - u_time * 0.052, sampleUv.y * 4.2);
+      float warp = fbm(flowP * 0.78 + vec2(0.0, u_time * 0.02));
+      float strata = fbm(flowP + vec2(warp * 1.2, warp * 0.35));
+      float silverBand = smoothstep(0.28, 0.76, strata);
+      vec3 silver = vec3(0.86, 0.89, 0.92);
+      col = mix(col, vec3(dot(col, vec3(0.32, 0.52, 0.16))) * vec3(0.95, 0.98, 1.04), mistDuetP * 0.55);
+      col += silver * silverBand * mistDuetP * 0.44 * (1.0 - skyGrad * 0.28);
     }
 
     // 4D. UNISON BLOOM (Same voice): Calm luminous tide expanding through clouds

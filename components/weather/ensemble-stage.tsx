@@ -1247,7 +1247,7 @@ export function EnsembleStage() {
               {hasBornLight ? "Ping My Light" : "Touch Sky to Rise"}
             </button>
 
-            <span className="rounded-full border border-[#f4ead5]/12 bg-black/45 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-[#f4ead5]/65 backdrop-blur-md">
+            <span className="rounded-full border border-[#f4ead5]/15 bg-black/45 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-[#f4ead5]/65 backdrop-blur-md">
               {room.onlineCount + (companionEnabled ? 1 : 0)} IN SKY ·{" "}
               {phenomenonCount} WONDERS
             </span>
@@ -1260,7 +1260,7 @@ export function EnsembleStage() {
             onClick={handleToggleSound}
             className={`rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] backdrop-blur-md transition ${
               soundEnabled
-                ? "border-[#ffd27a]/65 bg-[#ffcf70]/18 text-[#fff0ca]"
+                ? "border-[#ffd27a]/65 bg-[#ffcf70]/20 text-[#fff0ca]"
                 : "border-[#f4ead5]/20 bg-black/50 text-[#f4ead5]/75 hover:border-[#f4ead5]/40"
             }`}
           >
@@ -1273,7 +1273,7 @@ export function EnsembleStage() {
             className={`rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] backdrop-blur-md transition ${
               companionEnabled
                 ? "border-[#ffd27a]/60 bg-[#ffcf70]/15 text-[#ffe6b0]"
-                : "border-[#f4ead5]/18 bg-black/50 text-[#f4ead5]/65 hover:border-[#f4ead5]/35"
+                : "border-[#f4ead5]/20 bg-black/50 text-[#f4ead5]/65 hover:border-[#f4ead5]/35"
             }`}
             title="Toggle solo virtual partner across the Thames"
           >
@@ -1286,7 +1286,7 @@ export function EnsembleStage() {
             className={`rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] backdrop-blur-md transition ${
               qrEnabled
                 ? "border-[#ffd27a]/45 bg-black/60 text-[#ffe2a6]"
-                : "border-[#f4ead5]/18 bg-black/50 text-[#f4ead5]/65"
+                : "border-[#f4ead5]/20 bg-black/50 text-[#f4ead5]/65"
             }`}
           >
             QR
@@ -1295,14 +1295,14 @@ export function EnsembleStage() {
           <button
             type="button"
             onClick={() => setNotesOpen((v) => !v)}
-            className="rounded-full border border-[#f4ead5]/18 bg-black/50 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/75 backdrop-blur-md transition hover:border-[#ffd27a]/50"
+            className="rounded-full border border-[#f4ead5]/20 bg-black/50 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/75 backdrop-blur-md transition hover:border-[#ffd27a]/50"
           >
             METUX
           </button>
 
           <Link
             href="/ensemble?stage=1"
-            className="rounded-full border border-[#f4ead5]/18 bg-black/50 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/75 backdrop-blur-md transition hover:border-[#ffd27a]/50 hover:text-[#ffe6b0]"
+            className="rounded-full border border-[#f4ead5]/20 bg-black/50 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/75 backdrop-blur-md transition hover:border-[#ffd27a]/50 hover:text-[#ffe6b0]"
             title="Preview the dedicated phone pocket instrument"
           >
             Instrument ↗
@@ -1310,7 +1310,7 @@ export function EnsembleStage() {
 
           <Link
             href="/"
-            className="rounded-full border border-[#f4ead5]/18 bg-black/50 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/65 backdrop-blur-md transition hover:border-[#f4ead5]/40 hover:text-[#f4ead5]"
+            className="rounded-full border border-[#f4ead5]/20 bg-black/50 px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#f4ead5]/65 backdrop-blur-md transition hover:border-[#f4ead5]/40 hover:text-[#f4ead5]"
           >
             Battle ↗
           </Link>
@@ -1334,7 +1334,7 @@ export function EnsembleStage() {
         </p>
 
         {activePhenomenon ? (
-          <div className="mt-3.5 inline-flex flex-col items-center rounded-2xl border border-[#ffd88a]/45 bg-[#120d06]/84 px-4 py-2 shadow-[0_10px_34px_rgba(0,0,0,0.75)] backdrop-blur-md">
+          <div className="mt-3.5 inline-flex flex-col items-center rounded-2xl border border-[#ffd88a]/45 bg-[#120d06]/85 px-4 py-2 shadow-[0_10px_34px_rgba(0,0,0,0.75)] backdrop-blur-md">
             <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#ffd682]">
               {activePhenomenon.wasCaughtPass ? "Caught · " : ""}
               {activePhenomenon.title} · {activePhenomenon.recipe}
@@ -1344,23 +1344,28 @@ export function EnsembleStage() {
             </span>
           </div>
         ) : landmarkNotice ? (
-          <div className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-[#ffd88a]/40 bg-[#140e06]/82 px-4 py-1.5 text-xs text-[#fff2d4] shadow-xl backdrop-blur-md">
+          <div className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-[#ffd88a]/40 bg-[#140e06]/80 px-4 py-1.5 text-xs text-[#fff2d4] shadow-xl backdrop-blur-md">
             <span className="text-[#ffd682]">★</span>
             <span>{landmarkNotice}</span>
           </div>
         ) : incomingPass ? (
-          <div className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-[#ffe2a8]/38 bg-[#140e06]/80 px-4 py-1.5 text-xs text-[#fff2d4] shadow-xl backdrop-blur-md">
+          <div className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-[#ffe2a8]/40 bg-[#140e06]/80 px-4 py-1.5 text-xs text-[#fff2d4] shadow-xl backdrop-blur-md">
             <span>{incomingPass.prompt}</span>
           </div>
         ) : null}
       </section>
 
       {/* FLOATING QR CODE FOR ROOM INSTRUMENT JOINING */}
-      <StageQrCode url={joinUrl} visible={qrEnabled} desktopDefault />
+      <StageQrCode
+        url={joinUrl}
+        visible={qrEnabled}
+        desktopDefault
+        caption="Scan · Join the orchestra"
+      />
 
       {/* BOTTOM MASTER CONTROL BAR */}
       <footer className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 px-4 pb-4 sm:pb-5">
-        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-3xl border border-[#ffcf70]/25 bg-[#0e0a05]/84 px-3 py-2 shadow-2xl backdrop-blur-md">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-3xl border border-[#ffcf70]/25 bg-[#0e0a05]/85 px-3 py-2 shadow-2xl backdrop-blur-md">
           {/* Voice buttons */}
           <div className="flex items-center gap-1">
             {(["rain", "fog", "sun"] as const).map((f) => {
@@ -1374,7 +1379,7 @@ export function EnsembleStage() {
                   className={`rounded-full border px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.13em] transition ${
                     active
                       ? "border-[#ffd27a]/75 bg-[#ffcf70]/20 text-[#fff4dc]"
-                      : "border-[#f4ead5]/14 bg-black/40 text-[#f4ead5]/65 hover:border-[#f4ead5]/30"
+                      : "border-[#f4ead5]/15 bg-black/40 text-[#f4ead5]/65 hover:border-[#f4ead5]/30"
                   }`}
                 >
                   {meta.shortLabel}
@@ -1395,7 +1400,7 @@ export function EnsembleStage() {
             className={`rounded-full border px-4 py-1.5 font-mono text-[10px] uppercase tracking-[0.15em] transition ${
               holdActive
                 ? "scale-95 border-[#fff0c4] bg-[#ffd27a]/35 text-[#fffaf0]"
-                : "border-[#ffd27a]/55 bg-[#ffcf70]/14 text-[#ffe8b8] hover:bg-[#ffcf70]/22"
+                : "border-[#ffd27a]/55 bg-[#ffcf70]/15 text-[#ffe8b8] hover:bg-[#ffcf70]/25"
             }`}
           >
             {holdActive
@@ -1410,7 +1415,7 @@ export function EnsembleStage() {
               <button
                 type="button"
                 onClick={() => handlePlayLandmark(heldLandmark)}
-                className="rounded-full border border-[#ffd88a]/75 bg-[#ffd27a]/22 px-3.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[#fff6dc] shadow-[0_0_16px_rgba(255,210,122,0.22)] transition hover:bg-[#ffd27a]/32 active:scale-95"
+                className="rounded-full border border-[#ffd88a]/75 bg-[#ffd27a]/20 px-3.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[#fff6dc] shadow-[0_0_16px_rgba(255,210,122,0.22)] transition hover:bg-[#ffd27a]/30 active:scale-95"
                 title={LANDMARK_INSTRUMENTS[heldLandmark].phoneHint}
               >
                 ★ {LANDMARK_INSTRUMENTS[heldLandmark].actionLabel}
@@ -1429,8 +1434,8 @@ export function EnsembleStage() {
                 onClick={() => handleSelectInputMode(opt.mode)}
                 className={`rounded-full border px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.12em] transition ${
                   inputMode === opt.mode
-                    ? "border-[#ffd27a]/60 bg-[#ffd27a]/16 text-[#ffe6b0]"
-                    : "border-[#f4ead5]/12 bg-black/35 text-[#f4ead5]/55 hover:text-[#f4ead5]/80"
+                    ? "border-[#ffd27a]/60 bg-[#ffd27a]/15 text-[#ffe6b0]"
+                    : "border-[#f4ead5]/15 bg-black/35 text-[#f4ead5]/55 hover:text-[#f4ead5]/80"
                 }`}
                 title={opt.shortHint}
               >
@@ -1440,7 +1445,7 @@ export function EnsembleStage() {
           </div>
         </div>
 
-        <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-[#f4ead5]/48">
+        <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-[#f4ead5]/50">
           Rain + Sun → Sunshower Prism · Sun + Fog → Golden Mist Rays · Rain +
           Fog → Silver Mist Duet
         </p>

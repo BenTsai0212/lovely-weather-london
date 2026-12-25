@@ -457,7 +457,7 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
           toFaction: to.faction,
           kind,
           age: 0,
-          maxAge: 5.2,
+          maxAge: 6.0,
           archLift: Math.max(0.06, Math.min(0.18, 0.06 + dist * 0.2)),
           seed: Math.random() * 100,
         });
@@ -1415,36 +1415,63 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
           c.globalCompositeOperation = "screen";
           const bowX = bx + dir * (boat.kind === "barge" ? 30 : 24) * sc;
           const bowY = by - 8 * sc;
-          const beamLen = (155 + fogShare * 115 + d.foghornPulse * 65) * sc;
-          const sweep =
-            Math.sin(t * 0.72 + boat.sweepPhase) * (0.14 + fogShare * 0.12);
-          const grad = c.createRadialGradient(
-            bowX,
-            bowY,
-            2,
-            bowX,
-            bowY,
-            beamLen,
-          );
-          const beamAlpha =
-            vis * (0.26 + fogShare * 0.24 + d.foghornPulse * 0.22);
-          grad.addColorStop(
-            0,
-            `hsla(${hue + 14}, 100%, 90%, ${Math.min(0.85, beamAlpha * 1.5).toFixed(3)})`,
-          );
-          grad.addColorStop(
-            0.45,
-            `hsla(${hue + 4}, 100%, 62%, ${(beamAlpha * 0.65).toFixed(3)})`,
-          );
-          grad.addColorStop(1, `hsla(${hue}, 95%, 42%, 0)`);
-          c.fillStyle = grad;
-          c.beginPath();
-          c.moveTo(bowX, bowY);
-          const baseAng = dir > 0 ? sweep - 0.04 : Math.PI + sweep + 0.04;
-          const coneHalf = 0.18 + fogShare * 0.09;
-          c.arc(bowX, bowY, beamLen, baseAng - coneHalf, baseAng + coneHalf);
-          c.closePath();
-          c.fill();
+          if (shaderSkyRef.current) {
+            // In GLSL Ensemble mode, replace sharp geometric searchlight triangles with a soft warm bow lantern halo
+            const lanternR = (24 + fogShare * 18) * sc;
+            const lg = c.createRadialGradient(
+              bowX,
+              bowY,
+              1,
+              bowX,
+              bowY,
+              lanternR,
+            );
+            const la = vis * (0.34 + fogShare * 0.22 + d.foghornPulse * 0.2);
+            lg.addColorStop(
+              0,
+              `hsla(${hue + 14}, 100%, 92%, ${Math.min(0.85, la * 1.4).toFixed(3)})`,
+            );
+            lg.addColorStop(
+              0.42,
+              `hsla(${hue + 6}, 95%, 64%, ${(la * 0.5).toFixed(3)})`,
+            );
+            lg.addColorStop(1, `hsla(${hue}, 90%, 42%, 0)`);
+            c.fillStyle = lg;
+            c.beginPath();
+            c.arc(bowX, bowY, lanternR, 0, Math.PI * 2);
+            c.fill();
+          } else {
+            const beamLen = (155 + fogShare * 115 + d.foghornPulse * 65) * sc;
+            const sweep =
+              Math.sin(t * 0.72 + boat.sweepPhase) * (0.14 + fogShare * 0.12);
+            const grad = c.createRadialGradient(
+              bowX,
+              bowY,
+              2,
+              bowX,
+              bowY,
+              beamLen,
+            );
+            const beamAlpha =
+              vis * (0.26 + fogShare * 0.24 + d.foghornPulse * 0.22);
+            grad.addColorStop(
+              0,
+              `hsla(${hue + 14}, 100%, 90%, ${Math.min(0.85, beamAlpha * 1.5).toFixed(3)})`,
+            );
+            grad.addColorStop(
+              0.45,
+              `hsla(${hue + 4}, 100%, 62%, ${(beamAlpha * 0.65).toFixed(3)})`,
+            );
+            grad.addColorStop(1, `hsla(${hue}, 95%, 42%, 0)`);
+            c.fillStyle = grad;
+            c.beginPath();
+            c.moveTo(bowX, bowY);
+            const baseAng = dir > 0 ? sweep - 0.04 : Math.PI + sweep + 0.04;
+            const coneHalf = 0.18 + fogShare * 0.09;
+            c.arc(bowX, bowY, beamLen, baseAng - coneHalf, baseAng + coneHalf);
+            c.closePath();
+            c.fill();
+          }
           c.restore();
 
           c.save();
@@ -2918,15 +2945,28 @@ export const LondonCanvas = forwardRef<LondonSceneHandle, LondonCanvasProps>(
             c.arc(ax, ay, coreR, 0, Math.PI * 2);
             c.fill();
 
-            // Expanding invitation Call Wave when playing
+            // Soft diffused invitation Call Wave when playing (gentle mist halo, not a sharp vector wire)
             if (anc.callWaveAge > 0) {
-              const rr = 14 + anc.callWaveAge * 96;
-              const ra = Math.pow(1 - anc.callWaveAge, 1.5) * 0.52;
-              c.strokeStyle = `hsla(${nodeHue + 6}, 100%, 90%, ${ra.toFixed(3)})`;
-              c.lineWidth = 1.4;
+              const rr = 16 + anc.callWaveAge * 92;
+              const ra = Math.pow(1 - anc.callWaveAge, 1.7) * 0.26;
+              const wg = c.createRadialGradient(
+                ax,
+                ay,
+                Math.max(1, rr - 14),
+                ax,
+                ay,
+                rr + 12,
+              );
+              wg.addColorStop(0, `hsla(${nodeHue + 6}, 90%, 88%, 0)`);
+              wg.addColorStop(
+                0.55,
+                `hsla(${nodeHue + 6}, 95%, 90%, ${ra.toFixed(3)})`,
+              );
+              wg.addColorStop(1, `hsla(${nodeHue + 6}, 90%, 88%, 0)`);
+              c.fillStyle = wg;
               c.beginPath();
-              c.arc(ax, ay, rr, 0, Math.PI * 2);
-              c.stroke();
+              c.arc(ax, ay, rr + 12, 0, Math.PI * 2);
+              c.fill();
             }
 
             // 1:1 Self-Locator Ping Beacon (double ripple + shimmer thread to River Thames)
