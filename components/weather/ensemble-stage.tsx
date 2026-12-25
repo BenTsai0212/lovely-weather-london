@@ -100,13 +100,15 @@ export function EnsembleStage() {
     useState<WeatherDominant>("idle");
   const [copyFading, setCopyFading] = useState(false);
 
-  const [fallbackId] = useState<string>(
-    () => `guest-${Math.random().toString(36).slice(2, 10)}`,
+  // Unique per-tab session ID so even two tabs in the same browser behave like two distinct players
+  const [sessionId] = useState<string>(
+    () => `tab-${Math.random().toString(36).slice(2, 10)}`,
   );
 
   const tuningRef = useRef<DemoTuning>(cloneTuning(DEFAULT_DEMO_TUNING));
   const sceneRef = useRef<LondonSceneHandle | null>(null);
   const audioRef = useRef<MuseumAudioEngine | null>(null);
+  const userExplicitlyMutedRef = useRef<boolean>(false);
 
   const factionRef = useRef<Faction>(faction);
   factionRef.current = faction;
@@ -238,9 +240,10 @@ export function EnsembleStage() {
 
   const { realWeather } = useRealLondonWeather();
 
-  // Compute deterministic organic sky coordinates
-  const effectiveUserIdRef = useRef<string>(fallbackId);
-  const [resolvedUserId, setResolvedUserId] = useState<string>(fallbackId);
+  // Compute deterministic organic sky coordinates per tab/device session
+  const effectiveUserIdRef = useRef<string>(sessionId);
+  effectiveUserIdRef.current = sessionId;
+  const resolvedUserId = sessionId;
 
   const selfIdentity: PlayerIdentity = useMemo(
     () => getPlayerIdentity(resolvedUserId),
@@ -598,6 +601,7 @@ export function EnsembleStage() {
     realWeather,
     role: isPhoneStage ? "phone" : "stage",
     channelName: "london-weather-ensemble",
+    sessionId,
     playerMeta,
     onEnsembleCast: handleEnsembleCast,
     onEnsemblePing: handleEnsemblePing,
@@ -612,13 +616,13 @@ export function EnsembleStage() {
   presentPlayersRef.current = room.presentPlayers;
   onlineCountRef.current = room.onlineCount + (companionEnabled ? 1 : 0);
 
-  // Sync resolvedUserId with Supabase Anonymous Auth
-  useEffect(() => {
-    if (room.userId && room.userId !== resolvedUserId) {
-      effectiveUserIdRef.current = room.userId;
-      setResolvedUserId(room.userId);
-    }
-  }, [room.userId, resolvedUserId]);
+  const hasRemotePhone = useMemo(
+    () =>
+      room.presentPlayers.some(
+        (p) => p.role === "phone" && p.userId !== sessionId,
+      ),
+    [room.presentPlayers, sessionId],
+  );
 
   // Companion light waits gently across the Thames when solo Companion mode is active
   useEffect(() => {
@@ -639,8 +643,10 @@ export function EnsembleStage() {
     }
   }, [companionEnabled, isPhoneStage, companionIdentity]);
 
-  // EQUITABLE SPOTLIGHT ROTATION (Master orchestrates round-robin every 34s; standalone phone self-rotates if alone)
+  // EQUITABLE SPOTLIGHT ROTATION: waits until first interaction or a connected phone so arrival stays serene
+  const spotlightArmed = isPhoneStage || hasBornLight || hasRemotePhone;
   useEffect(() => {
+    if (!spotlightArmed) return;
     const runRotation = () => {
       const idx = spotlightRotationIdxRef.current;
       const instrument: LandmarkInstrument =
@@ -736,13 +742,13 @@ export function EnsembleStage() {
       }
     };
 
-    const startTm = window.setTimeout(runRotation, 1800);
+    const startTm = window.setTimeout(runRotation, 1200);
     const iv = window.setInterval(runRotation, SPOTLIGHT_ROTATION_MS);
     return () => {
       window.clearTimeout(startTm);
       window.clearInterval(iv);
     };
-  }, [room, showIncomingPassCue, showLandmarkNotice]);
+  }, [room, showIncomingPassCue, showLandmarkNotice, spotlightArmed]);
 
   // Smooth copy crossfade on Master
   useEffect(() => {
@@ -826,8 +832,19 @@ export function EnsembleStage() {
     [checkAndTriggerPhenomenon],
   );
 
+  // Auto-unlock audio on first Master gesture (respecting explicit mute if user later toggles off)
+  const ensureMasterAudioOnFirstGesture = useCallback(() => {
+    if (isPhoneStageRef.current || userExplicitlyMutedRef.current) return;
+    const engine = audioRef.current;
+    if (engine && !engine.soundEnabled) {
+      engine.setEnabled(true);
+      setSoundEnabled(true);
+    }
+  }, []);
+
   // 1:1 Self-Locator Call / Ping
   const handleCallPing = useCallback(() => {
+    ensureMasterAudioOnFirstGesture();
     const me = selfIdentityRef.current;
     setHasBornLight(true);
     setSelfPulseTick((n) => n + 1);
@@ -859,11 +876,12 @@ export function EnsembleStage() {
       faction: factionRef.current,
       hueShift: me.hueShift,
     });
-  }, [room]);
+  }, [ensureMasterAudioOnFirstGesture, room]);
 
   // Trigger Rare London Landmark Solo (Big Ben Chime / Thames Foghorn)
   const handlePlayLandmark = useCallback(
     (instrument: LandmarkInstrument) => {
+      ensureMasterAudioOnFirstGesture();
       const me = selfIdentityRef.current;
       setHasBornLight(true);
       setSelfPulseTick((n) => n + 1);
@@ -899,7 +917,7 @@ export function EnsembleStage() {
       // After ringing Big Ben / Foghorn, schedule Companion or other players to respond
       scheduleCompanionEcho(instrument === "big_ben" ? "sun" : "fog");
     },
-    [room, scheduleCompanionEcho, showLandmarkNotice],
+    [ensureMasterAudioOnFirstGesture, room, scheduleCompanionEcho, showLandmarkNotice],
   );
 
   // Local Ensemble play gesture (expressive pitchNorm + Audience Orchestra audio + Spatial Pass!)
@@ -909,6 +927,7 @@ export function EnsembleStage() {
       weight = 1.15,
       opts: SpawnCastOpts & { pitchNorm?: number } = {},
     ) => {
+      ensureMasterAudioOnFirstGesture();
       const fairWeight = Math.max(1.05, Math.min(2.2, weight));
       const pitchNorm = opts.pitchNorm ?? 0.3 + Math.random() * 0.45;
       recentCastTimesRef.current.push(Date.now());
@@ -982,6 +1001,7 @@ export function EnsembleStage() {
     },
     [
       checkAndTriggerPhenomenon,
+      ensureMasterAudioOnFirstGesture,
       room,
       scheduleCompanionEcho,
       scheduleSpatialPass,
@@ -1046,6 +1066,7 @@ export function EnsembleStage() {
     const engine = audioRef.current;
     if (!engine) return;
     const next = !soundEnabled;
+    userExplicitlyMutedRef.current = !next;
     engine.setEnabled(next);
     setSoundEnabled(next);
   }, [soundEnabled]);
@@ -1249,7 +1270,8 @@ export function EnsembleStage() {
 
             <span className="rounded-full border border-[#f4ead5]/15 bg-black/45 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-[#f4ead5]/65 backdrop-blur-md">
               {room.onlineCount + (companionEnabled ? 1 : 0)} IN SKY ·{" "}
-              {phenomenonCount} WONDERS
+              {phenomenonCount}{" "}
+              {phenomenonCount === 1 ? "WONDER" : "WONDERS"}
             </span>
           </div>
         </div>

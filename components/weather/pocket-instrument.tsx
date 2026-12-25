@@ -484,7 +484,11 @@ export function PocketInstrument({
     const rect = e.currentTarget.getBoundingClientRect();
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic or assistive pointer events without an active hardware pointerId
+    }
 
     pointerDownRef.current = true;
     setIsHolding(true);
@@ -641,12 +645,15 @@ export function PocketInstrument({
                 triggerIosTapticFallback();
                 onToggleSound();
               }}
-              className={`rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] transition ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] transition ${
                 soundEnabled
                   ? "border-[#ffcf70]/60 bg-[#ffcf70]/20 text-[#fff0ca]"
-                  : "border-[#ffcf70]/25 bg-black/45 text-[#f5e6c8]/80"
+                  : "border-[#ffd27a]/45 bg-[#ffcf70]/10 text-[#ffe6b0] shadow-[0_0_12px_rgba(255,207,112,0.18)]"
               }`}
             >
+              {!soundEnabled && (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#ffd27a]" />
+              )}
               {soundEnabled ? "Orchestra On" : "Unmute"}
             </button>
             <button

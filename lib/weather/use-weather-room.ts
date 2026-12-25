@@ -79,6 +79,8 @@ interface UseWeatherRoomOptions {
   realWeather?: RealLondonWeather | null;
   role?: "stage" | "phone";
   channelName?: string;
+  /** Optional per-tab session id for presence/ensemble identity (keeps dual-tab testing distinct while DB inserts still use Supabase Auth userId) */
+  sessionId?: string;
   playerMeta?: {
     anchorX: number;
     anchorY: number;
@@ -146,6 +148,7 @@ export function useWeatherRoom({
   realWeather,
   role = "stage",
   channelName = "london-weather-casts",
+  sessionId,
   playerMeta,
   onRemoteCast,
   onEnsembleCast,
@@ -179,6 +182,8 @@ export function useWeatherRoom({
   const [verdictCount, setVerdictCount] = useState(0);
 
   const userIdRef = useRef<string | null>(null);
+  const sessionIdRef = useRef<string | undefined>(sessionId);
+  sessionIdRef.current = sessionId;
   const roleRef = useRef(role);
   roleRef.current = role;
   const playerMetaRef = useRef(playerMeta);
@@ -576,7 +581,10 @@ export function useWeatherRoom({
             void fetchRecentCasts();
             void channel.track({
               role: roleRef.current,
-              userId: userIdRef.current ?? presenceKeyRef.current,
+              userId:
+                sessionIdRef.current ??
+                userIdRef.current ??
+                presenceKeyRef.current,
               ...(playerMetaRef.current ?? {}),
               joined_at: new Date().toISOString(),
             });
@@ -612,11 +620,11 @@ export function useWeatherRoom({
     if (!realtimeConnected || !channelRef.current) return;
     void channelRef.current.track({
       role: roleRef.current,
-      userId: userId ?? presenceKeyRef.current,
+      userId: sessionId ?? userId ?? presenceKeyRef.current,
       ...(playerMeta ?? {}),
       joined_at: new Date().toISOString(),
     });
-  }, [realtimeConnected, userId, playerMeta]);
+  }, [realtimeConnected, sessionId, userId, playerMeta]);
 
   // 3. Throttled batch flusher (max ~2.5 inserts/sec per user)
   useEffect(() => {
