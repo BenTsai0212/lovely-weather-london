@@ -172,14 +172,14 @@ export const LANDMARK_INSTRUMENTS: Record<LandmarkInstrument, LandmarkMeta> = {
     title: "Big Ben Chime",
     actionLabel: "Ring Big Ben",
     roomNotice: "Big Ben tolled across the room — answer in rain, mist, or light.",
-    phoneHint: "Ring once to lead the room's next phrase.",
+    phoneHint: "Ring once to lead the next phrase.",
   },
   thames_foghorn: {
     instrument: "thames_foghorn",
     title: "Thames Foghorn",
     actionLabel: "Sound Foghorn",
     roomNotice: "A deep Thames foghorn called out — meet it across the water.",
-    phoneHint: "Sound once to draw the room's attention.",
+    phoneHint: "Sound once to draw the room in.",
   },
 };
 
